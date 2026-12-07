@@ -274,6 +274,83 @@ class GivingUpOnAPicture(unittest.TestCase):
         self.assertEqual(self.said.get("otherretried"), "True", self.out)
 
 
+# A picture still on its way when it stops being wanted is cancelled by Qt's
+# picture reader while the reader holds its own lock, and the first cancel of
+# each picture used to need Python's lock as well. When the window was in
+# Python at that moment, asking for the next picture, it waited for the reader
+# while the reader waited for it, and neither ever moved again. This walks into
+# exactly that, in its own process like the ones above, and a freeze comes back
+# as a process that does not finish. Before the fix it froze five times in five.
+CANCELLED = """
+import os, sys, tempfile, time
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QT_QUICK_BACKEND"] = "software"
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+app = QGuiApplication([])
+from weave import imagecache
+
+
+def slow(self):
+    time.sleep(1.0)       # as a picture from the network can take
+    return False
+
+
+imagecache._Response._download = slow
+
+
+def settle(seconds):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+
+
+def source(name):
+    return imagecache.qml_source(f"https://pictures.invalid/{name}.jpg")
+
+
+with tempfile.TemporaryDirectory() as folder:
+    engine = QQmlEngine()
+    imagecache.install(engine, Path(folder) / "images", 64, 1)
+    made = QQmlComponent(engine)
+    made.setData(b"import QtQuick\\nItem { Image { } Image { } }", QUrl("file:///probe.qml"))
+    holder = made.create()
+    one, two = holder.childItems()
+    one.setProperty("source", source("first"))
+    settle(1.5)                       # the reader running and done with its first
+    one.setProperty("source", source("second"))
+    two.setProperty("source", source("third"))
+    settle(0.3)                       # both on their way
+    one.setProperty("source", "")     # no longer wanted, so it is cancelled
+    until = time.perf_counter() + 0.001
+    while time.perf_counter() < until:
+        pass                          # still in Python while the reader wakes
+    two.setProperty("source", source("fourth"))
+    settle(0.3)
+    print("done", flush=True)
+"""
+
+
+class APictureNoLongerWanted(unittest.TestCase):
+    def test_cancelling_it_does_not_freeze_the_window(self):
+        try:
+            done = subprocess.run([sys.executable, "-c", CANCELLED],
+                                  cwd=Path(__file__).resolve().parent.parent,
+                                  capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("the window froze when a picture on its way was cancelled")
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(done.stdout.split(), ["done"], done.stdout)
+
+    def test_the_response_keeps_qt_s_own_cancel(self):
+        # A cancel() written in Python would be called under the reader's lock
+        # on every cancel, and every call would need Python's lock there.
+        self.assertNotIn("cancel", vars(imagecache._Response))
+
+
 class Normalising(unittest.TestCase):
     """Two addresses that are asked for and refused, fixed on the way out.
 

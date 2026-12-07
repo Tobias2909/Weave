@@ -34,8 +34,8 @@ import time
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import (QBuffer, QIODevice, QObject, QRunnable, Qt, QThreadPool,
-                            Signal)
+from PySide6.QtCore import (QBuffer, QIODevice, QMetaObject, QObject, QRunnable, Qt,
+                            QThreadPool, Signal)
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQuick import QQuickAsyncImageProvider, QQuickImageResponse, QQuickTextureFactory
 
@@ -353,6 +353,18 @@ class _Response(QQuickImageResponse, QRunnable):
         # The engine owns the response and deletes it once it has finished, so
         # the thread pool must not delete it as well.
         self.setAutoDelete(False)
+        # Qt's picture reader calls cancel() on a response that is no longer
+        # wanted while it holds its own lock. The first time that happens to an
+        # object, PySide looks for a Python cancel() to call instead, and that
+        # takes Python's lock. If the window is meanwhile in Python and asks for
+        # another picture, it holds Python's lock and waits for Qt's, the reader
+        # holds Qt's and waits for Python's, and the window freezes for good.
+        # Calling Qt's own cancel(), which does nothing, once here, where no
+        # lock of Qt's is held, gets the looking done early: PySide remembers
+        # that there is no Python cancel() and never asks again. So this class
+        # must not grow a cancel() of its own, which would need Python's lock
+        # under Qt's on every call.
+        QMetaObject.invokeMethod(self, "cancel", Qt.ConnectionType.DirectConnection)
 
     def run(self) -> None:
         try:
