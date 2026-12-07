@@ -1368,7 +1368,9 @@ class Bridge(QObject):
             "thumbnail": qml_source(row["thumbnail_url"]),
             "ageText": fmt.age_text(self._extra(row, "published_at")),
             "durationText": fmt.duration_text(self._extra(row, "duration_s")),
-            "viewsText": fmt.count_text(self._extra(row, "views")),
+            # An announcement has no views yet, the same as on its card.
+            "viewsText": "" if row["live_status"] == "is_upcoming"
+                         else fmt.count_text(self._extra(row, "views")),
             "likesText": fmt.count_text(self._extra(row, "likes")),
             # An estimate rather than a count, and said so in the panel.
             "dislikesText": fmt.count_text(self._dislikes_for(row)),

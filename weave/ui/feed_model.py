@@ -212,7 +212,11 @@ class FeedModel(QAbstractListModel):
             "thumbnail": qml_source(row["thumbnail_url"]),
             "ageText": fmt.age_text(row["published_at"]),
             "durationText": fmt.duration_text(row["duration_s"]),
-            "viewsText": fmt.count_text(row["views"]),
+            # Nobody has watched what has not been shown yet. A listing
+            # counts an announcement at nothing, or at the people waiting,
+            # and either read as views on the card. Its recording counts
+            # again once it has one.
+            "viewsText": "" if is_upcoming else fmt.count_text(row["views"]),
             "likesText": fmt.count_text(row["likes"]),
             "watched": bool(row["watched"]),
             "url": ids.watch_url(row["platform"], row["ext_id"]),

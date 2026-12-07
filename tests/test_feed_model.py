@@ -196,6 +196,17 @@ class Showing(unittest.TestCase):
         # announced stream that carries no clock time would leave a gap.
         self.assertIn(" at ", built["startsText"])
 
+    def test_an_announcement_says_no_views_and_its_recording_does(self):
+        # A listing counts an announcement at nothing, which read as "0
+        # views" on every card waiting to start.
+        waiting = row("aaaaaaaaaaa")
+        waiting.update(live_status="is_upcoming", scheduled_at=1_900_000_000, views=0)
+        recorded = row("bbbbbbbbbbb")
+        recorded.update(live_status="was_live", views=0)
+        self.model.show([waiting, recorded])
+        self.assertEqual(self.model.row_at(0)["viewsText"], "")
+        self.assertEqual(self.model.row_at(1)["viewsText"], "0")
+
 
 if __name__ == "__main__":
     unittest.main()
