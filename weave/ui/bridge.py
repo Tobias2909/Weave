@@ -160,6 +160,8 @@ MEMBERS_NOTICE = "that one is for members of the channel"
 
 # Said on a card whose address was just put on the clipboard.
 COPIED_NOTE = "Copied, ready to paste"
+# The same, on a card of the live bar, whose picture has room for one word.
+COPIED_LIVE_NOTE = "Copied"
 
 # Said on a card marked for members while it is asked whether it still is, and
 # what the press was for.
@@ -7726,6 +7728,18 @@ class Bridge(QObject):
         """Let a hidden channel's streams back into the bar."""
         if self._db.unhide_stream(channel_key):
             self.liveChanged.emit()
+
+    @Slot(str)
+    def copyLiveLink(self, channel_key: str) -> None:
+        """Put the address of a stream on the clipboard, the one a press would
+        hand to mpv: the broadcast itself on YouTube, the channel on Twitch."""
+        row = next((entry for entry in self._live_model.rows()
+                    if entry["channelKey"] == channel_key), None)
+        if not row:
+            return
+        QGuiApplication.clipboard().setText(ids.watch_url(row["platform"], row["login"]))
+        self._set_status("address copied")
+        self._set_card_note(channel_key, COPIED_LIVE_NOTE)
 
     @Slot(str)
     def playLive(self, channel_key: str) -> None:

@@ -411,6 +411,57 @@ Rectangle {
                         }
                     }
 
+                    // Something just done to this stream that shows nowhere
+                    // else, its address copied, said on its picture the way a
+                    // video card says it. Starting wins, as it does there.
+                    // Over the streamer's face as well, which is lifted above
+                    // the frames and so would otherwise sit on top of it.
+                    Rectangle {
+                        id: noteWash
+                        objectName: "streamNote"
+                        visible: App.cardNoteKey === streamCard.channelKey
+                                 && App.cardNote !== "" && !startingWash.visible
+                        z: 3
+                        anchors.fill: parent
+                        radius: 6
+                        color: Qt.rgba(0, 0, 0, 0.55)
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: Math.min(parent.width - 8, noteRow.implicitWidth + 14)
+                            height: 20
+                            radius: 10
+                            color: Theme.colors.surfaceRaised
+                            border.width: 1
+                            border.color: Theme.colors.border
+
+                            Row {
+                                id: noteRow
+                                anchors.centerIn: parent
+                                spacing: 4
+
+                                Label {
+                                    textFormat: Text.PlainText
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "\u2713"
+                                    color: Theme.colors.accent
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Label {
+                                    objectName: "streamNoteWord"
+                                    textFormat: Text.PlainText
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: App.cardNote
+                                    color: Theme.colors.text
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+                    }
+
                     // Handed to mpv and not yet on screen. A tile carries a
                     // channel rather than a video, which is what the window
                     // matches against here.
@@ -538,6 +589,17 @@ Rectangle {
                     App.showStream(key)
                 else
                     App.hideStream(key)
+            }
+        }
+
+        // The address, as a video card's own Share puts it on the clipboard.
+        ThemedMenuItem {
+            objectName: "streamShareEntry"
+            text: "Share"
+            onTriggered: {
+                var key = bar.menuKey
+                streamMenu.dismiss()
+                App.copyLiveLink(key)
             }
         }
     }

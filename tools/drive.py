@@ -4150,7 +4150,39 @@ class Smoke:
         entry = find(window, "streamHideEntry")
         self.check("its menu offers to show it again",
                    read(entry, "text") == "Show this stream again", read(entry, "text"))
-        call(menu, "close")
+        # And its address, the way a video card's menu has it. A Twitch stream
+        # is its channel's page, which is what a press hands mpv too.
+        from PySide6.QtGui import QGuiApplication
+
+        from weave.ui.bridge import COPIED_LIVE_NOTE
+
+        QGuiApplication.clipboard().setText("")
+        self.check("its menu offers to share it too",
+                   click_entry(menu, "Share"), ", ".join(t for t, _ in menu_entries(menu)))
+        settle(0.3)
+        noted = [card for card in cards() if read(item_named(card, "streamNote"), "visible")]
+        word = item_named(noted[0], "streamNoteWord") if noted else None
+        self.check("sharing a stream copies its address and says so on its card alone",
+                   QGuiApplication.clipboard().text() == "https://www.twitch.tv/allstreamer00"
+                   and len(noted) == 1 and read(noted[0], "channelKey") == "twitch:allstreamer00"
+                   and word is not None and read(word, "text") == COPIED_LIVE_NOTE,
+                   f"{QGuiApplication.clipboard().text()!r}, {len(noted)} cards noted")
+        # The streamer's face is lifted over the frames, and the note first
+        # went under it, so the face hid the start of the word.
+        if noted:
+            note = item_named(noted[0], "streamNote")
+            siblings = note.parentItem().childItems()
+            mine = next(at for at, one in enumerate(siblings) if one.objectName() == "streamNote")
+            over = [one.objectName() or type(one).__name__
+                    for at, one in enumerate(siblings)
+                    if at != mine and one.isVisible()
+                    and (one.z() > note.z() or (one.z() == note.z() and at > mine))]
+            face = item_named(noted[0], "streamAvatarRing")
+            self.check("and the note is drawn over the whole picture, the face included",
+                       not over and face is not None and face.isVisible(),
+                       f"under {', '.join(over)}" if over else f"face shown {face is not None}")
+        self.check("and the menu goes", not read(menu, "visible"), str(read(menu, "visible")))
+        bridge._set_card_note("", "")
         settle(0.3)
 
         bridge.showStream("twitch:allstreamer00")
