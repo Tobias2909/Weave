@@ -338,6 +338,10 @@ class Bridge(QObject):
     liveChanged = Signal()
     twitchChanged = Signal()
     detailChanged = Signal()
+    # Its own, and not detailChanged: every binding to what is shown in the
+    # panel read it all again with each width, the description marked up
+    # three dozen times a step.
+    panelWidthChanged = Signal()
     nowChanged = Signal()
     videosInChanged = Signal()
     # The video playing in the window changed, or what is known about it grew.
@@ -1484,7 +1488,7 @@ class Bridge(QObject):
     detailOpen = Property(bool, _get_detail_open, notify=detailChanged)
     detailComments = Property("QVariantList", _get_detail_comments, notify=detailChanged)
     detailLoading = Property(bool, _get_detail_loading, notify=detailChanged)
-    panelWidth = Property(int, _get_panel_width, notify=detailChanged)
+    panelWidth = Property(int, _get_panel_width, notify=panelWidthChanged)
 
     def _now_key(self) -> str:
         track = (self._audio.track if self._audio else {}) or {}
@@ -7502,12 +7506,18 @@ class Bridge(QObject):
 
     @Slot(int)
     def setPanelWidth(self, width: int) -> None:
+        """Where the panel's edge was let go, kept for the next start.
+
+        Said once at the end of a drag rather than at every step of it: the
+        panel follows the pointer by itself, so a step costs no Python and no
+        write, and nothing running beside the window can make it stutter.
+        """
         width = max(300, min(560, int(width)))
         if width == self._panel_width:
             return
         self._panel_width = width
         self._db.set_state("panel_width", str(width))
-        self.detailChanged.emit()
+        self.panelWidthChanged.emit()
 
     def _start_detail(self) -> None:
         # A stream has no comments and no likes to go and get, and the two

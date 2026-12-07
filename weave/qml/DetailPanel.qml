@@ -53,6 +53,19 @@ Rectangle {
     }
 
     // Drag the left edge to resize. The width is remembered.
+    //
+    // While the edge is held the panel follows the pointer by itself, and
+    // the width is handed over once, when it is let go. Telling the window at
+    // every step put Python and a write to the database behind each one, and
+    // anything else busy in the application at the time made the edge drag
+    // behind the pointer in jerks.
+    //
+    // The edge is placed from where the pointer is, not from how far it has
+    // come: it stays under the spot it was taken by, however the steps fall.
+    property real restingWidth: narrowest
+    property real heldWidth: narrowest
+    width: edgeDrag.active ? heldWidth : restingWidth
+
     Item {
         id: grip
         anchors.left: parent.left
@@ -63,10 +76,28 @@ Rectangle {
 
         HoverHandler { cursorShape: Qt.SizeHorCursor }
         DragHandler {
+            id: edgeDrag
+            objectName: "panelEdgeDrag"
             target: null
             yAxis.enabled: false
-            onActiveChanged: if (!active) App.setPanelWidth(panel.width)
-            onTranslationChanged: App.setPanelWidth(panel.width - translation.x)
+            // Where the right edge is, and how far into the panel the
+            // pointer took hold, both fixed for the length of one drag.
+            property real rightEdge: 0
+            property real takenAt: 0
+            onActiveChanged: {
+                if (active) {
+                    rightEdge = panel.mapToItem(null, panel.width, 0).x
+                    takenAt = centroid.scenePressPosition.x - panel.mapToItem(null, 0, 0).x
+                    panel.heldWidth = panel.width
+                } else {
+                    App.setPanelWidth(Math.round(panel.heldWidth))
+                }
+            }
+            onCentroidChanged: {
+                if (active)
+                    panel.heldWidth = Math.max(panel.narrowest, Math.min(panel.widest,
+                        rightEdge - (centroid.scenePosition.x - takenAt)))
+            }
         }
     }
 

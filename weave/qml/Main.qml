@@ -1312,7 +1312,7 @@ ApplicationWindow {
         anchors.top: liveBar.visible ? liveBar.bottom : parent.top
         anchors.topMargin: liveBar.visible ? 0 : banner.height
         anchors.bottom: miniPlayer.top
-        width: App.panelWidth
+        restingWidth: App.panelWidth
         visible: App.detailOpen && App.viewKind !== "music"
                  && App.viewKind !== "nowplaying" && App.viewKind !== "watching"
                  && App.viewKind !== "companion"
