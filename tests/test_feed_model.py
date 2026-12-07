@@ -60,6 +60,37 @@ class Showing(unittest.TestCase):
         self.assertEqual([self.model.key_at(i) for i in range(2)],
                          ["yt:zzzzzzzzzzz", "yt:aaaaaaaaaaa"])
 
+    def test_what_changed_on_the_rows_already_shown_is_said_with_an_addition(self):
+        # A playlist read again that has gained a video at its end, the way a
+        # series gains its next part, while an older part came out from behind
+        # the membership. The card kept saying members until a restart drew
+        # the list from nothing.
+        self.model.show([row("aaaaaaaaaaa"), row("bbbbbbbbbbb")])
+        self.events.clear()
+        self.model.show([row("aaaaaaaaaaa"), row("bbbbbbbbbbb", title="Renamed"),
+                         row("ccccccccccc")])
+        self.assertEqual(self.events, ["inserted"])
+        self.assertEqual(self.changes, [(1, 1)])
+        self.assertEqual(self.model.row_at(1)["title"], "Renamed")
+
+    def test_what_changed_behind_new_videos_at_the_front_is_said_where_it_now_is(self):
+        # A feed that gained two videos at its top while the numbers on the
+        # ones below moved. Those rows now stand two further down.
+        self.model.show([row("aaaaaaaaaaa"), row("bbbbbbbbbbb")])
+        self.events.clear()
+        self.model.show([row("yyyyyyyyyyy"), row("zzzzzzzzzzz"),
+                         row("aaaaaaaaaaa", title="Renamed"), row("bbbbbbbbbbb")])
+        self.assertEqual(self.events, ["inserted"])
+        self.assertEqual(self.changes, [(2, 2)])
+
+    def test_an_addition_with_nothing_else_changed_says_only_the_addition(self):
+        self.model.show([row("aaaaaaaaaaa")])
+        self.events.clear()
+        self.model.show([row("zzzzzzzzzzz"), row("aaaaaaaaaaa")])
+        self.model.show([row("zzzzzzzzzzz"), row("aaaaaaaaaaa"), row("bbbbbbbbbbb")])
+        self.assertEqual(self.events, ["inserted", "inserted"])
+        self.assertEqual(self.changes, [])
+
     def test_a_list_in_another_order_is_a_reset(self):
         # Nothing to keep a place against, so the honest answer is a reset.
         self.model.show([row("aaaaaaaaaaa"), row("bbbbbbbbbbb")])

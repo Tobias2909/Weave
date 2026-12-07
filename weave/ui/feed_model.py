@@ -131,17 +131,22 @@ class FeedModel(QAbstractListModel):
         # Loading more at the bottom. Being thrown to the top is exactly what
         # that must not do.
         if self._rows and len(built) > len(self._rows) and keys[:len(known)] == known:
-            self.beginInsertRows(QModelIndex(), len(self._rows), len(built) - 1)
+            old = self._rows
+            self.beginInsertRows(QModelIndex(), len(old), len(built) - 1)
             self._rows = built
             self.endInsertRows()
+            self._say_changed(old, 0)
             return
 
         # New videos arriving at the front, which is where a feed puts them.
         # An insertion keeps the view where it is; a reset would not.
         if known and len(built) > len(known) and keys[len(built) - len(known):] == known:
-            self.beginInsertRows(QModelIndex(), 0, len(built) - len(known) - 1)
+            old = self._rows
+            added = len(built) - len(known)
+            self.beginInsertRows(QModelIndex(), 0, added - 1)
             self._rows = built
             self.endInsertRows()
+            self._say_changed(old, added)
             return
 
         # Some rows gone and the rest as they were, in their order, when the
@@ -165,6 +170,21 @@ class FeedModel(QAbstractListModel):
         self.beginResetModel()
         self._rows = built
         self.endResetModel()
+
+    def _say_changed(self, old: list[dict], offset: int) -> None:
+        """Announce the rows that were already shown and came back different,
+        now that they stand `offset` further down.
+
+        An insertion only tells the view about the rows it adds. A card that
+        was already there keeps what it was drawn with until its own row is
+        said to have changed, so a playlist read again that gained a video
+        went on badging an older one as for members after it had opened to
+        everybody, until a restart drew every card afresh.
+        """
+        changed = [offset + index for index, previous in enumerate(old)
+                   if self._rows[offset + index] != previous]
+        for first, last in _runs(changed):
+            self.dataChanged.emit(self.index(first), self.index(last))
 
     @staticmethod
     def _build(row) -> dict:
