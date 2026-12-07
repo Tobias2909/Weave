@@ -107,6 +107,15 @@ class PutAfterItInARealPlayer(unittest.TestCase):
         while not self.sock.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         self.say(["loadfile", "av://lavfi:sine=duration=30", "replace"])
+        # Until it plays. mpv opens its socket while its own scripts are still
+        # loading, and a playlist built up before it starts is started from its
+        # first entry rather than from the one loaded. On a busy machine the
+        # whole test got there first, so the one put ahead of it played
+        # instead. Weave only ever does this once a video plays.
+        deadline = time.monotonic() + 10
+        while self.say(["get_property", "playback-time"]) is None \
+                and time.monotonic() < deadline:
+            time.sleep(0.02)
         self.player = Player(Config(raw={"player": {"ipc_socket": str(self.sock)}}))
 
     def say(self, command):
