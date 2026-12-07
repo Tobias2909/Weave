@@ -427,6 +427,7 @@ ApplicationWindow {
     // The window's edges, over everything, so a corner is a corner whatever
     // happens to be drawn under it.
     ResizeGrips {
+        id: resizeGrips
         objectName: "resizeGrips"
         target: root
         parent: Overlay.overlay
@@ -505,6 +506,18 @@ ApplicationWindow {
             // width it asks for, and what does not fit hangs off the right
             // end. Clipping is what keeps that overhang off the three buttons
             // whatever the row is asked to hold.
+            // The press watch over the bar, which is not inside the page the
+            // window's own watch covers. Only looks, like that one.
+            Item {
+                objectName: "barPressWatch"
+                anchors.fill: parent
+                z: 1000
+                PointHandler {
+                    acceptedButtons: Qt.AllButtons
+                    onActiveChanged: if (active) root.letGoOfTyping(point.scenePosition)
+                }
+            }
+
             RowLayout {
                 id: barRow
                 objectName: "barRow"
@@ -2470,8 +2483,45 @@ ApplicationWindow {
         z: 1000
         PointHandler {
             acceptedButtons: Qt.AllButtons
-            onActiveChanged: if (active) root.lastPress = point.scenePosition
+            onActiveChanged: {
+                if (active) {
+                    root.lastPress = point.scenePosition
+                    root.letGoOfTyping(point.scenePosition)
+                }
+            }
         }
+    }
+
+    // A press anywhere but the box being typed into takes the typing away
+    // from it, the way a press on a button always has. A card, a row of the
+    // sidebar or a tab takes no focus of its own, so the search box kept it
+    // through all of them and the space bar meant for the music went on
+    // typing spaces into it. Left alone is a press on the box itself, and one
+    // on anything drawn over the page: the box's own suggestions are there,
+    // and so is any window with a box of its own.
+    function letGoOfTyping(scenePoint) {
+        if (!root.typingSomewhere)
+            return
+        if (root.pressIsOn(root.activeFocusItem, scenePoint))
+            return
+        var over = root.Overlay.overlay.children
+        for (var i = 0; i < over.length; ++i) {
+            if (over[i] !== resizeGrips && over[i].visible
+                    && root.pressIsOn(over[i], scenePoint))
+                return
+        }
+        restingFocus.forceActiveFocus(Qt.MouseFocusReason)
+    }
+
+    function pressIsOn(item, scenePoint) {
+        return item.contains(item.mapFromItem(null, scenePoint.x, scenePoint.y))
+    }
+
+    // Where the focus goes when it leaves a box, holding nothing: the keys of
+    // the window are shortcuts, and they answer wherever the focus is.
+    Item {
+        id: restingFocus
+        objectName: "restingFocus"
     }
 
     // A name was pressed and the channel behind it has to be looked up, which

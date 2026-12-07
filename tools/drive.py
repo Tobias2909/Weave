@@ -1174,6 +1174,39 @@ class Smoke:
                    not read(audio, "playing") and " " in str(read(field, "text")),
                    f"box {read(field, 'text')!r}, playing {read(audio, 'playing')}")
         write(field, "text", "")
+
+        # A press anywhere else takes the typing away from the box, so the key
+        # is the music's again; a card takes no focus of its own and the box
+        # used to keep it. Offscreen has no pointer, so the press is handed to
+        # what the window's two press watches call with it.
+        from PySide6.QtCore import QPointF
+        from PySide6.QtQml import QQmlExpression, qmlContext
+
+        def pressed_on(item) -> str:
+            spot = item.mapToScene(QPointF(float(read(item, "width")) / 2,
+                                           float(read(item, "height")) / 2))
+            asked = QQmlExpression(qmlContext(window), window,
+                                   f"root.letGoOfTyping(Qt.point({spot.x()}, {spot.y()}))")
+            asked.evaluate()
+            return asked.error().toString() if asked.hasError() else ""
+
+        call(field, "forceActiveFocus")
+        settle(0.2)
+        trouble = pressed_on(field)
+        settle(0.2)
+        self.check("a press on the search box leaves the typing in it",
+                   not trouble and read(window, "typingSomewhere") is True, trouble)
+        trouble = pressed_on(find(window, "grid"))
+        settle(0.2)
+        QTest.keyClick(window, Qt.Key_Space)
+        wait_until(lambda: bool(read(audio, "playing")), 5.0)
+        self.check("a press anywhere else takes it away, and the space bar is the music's again",
+                   not trouble and bool(read(audio, "playing"))
+                   and str(read(field, "text")) == "",
+                   trouble or f"box {read(field, 'text')!r}, playing {read(audio, 'playing')}")
+        QTest.keyClick(window, Qt.Key_Space)
+        settle(1.2)
+
         call(window.contentItem(), "forceActiveFocus")
         # The queue stays up for the page below, which is about the song it
         # holds. It is taken down once, there.
