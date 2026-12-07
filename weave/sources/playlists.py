@@ -155,7 +155,12 @@ def fetch_channel_lists(cfg: Config, channel_id: str, limit: int = CHANNEL_LIST_
     raise ytdlp.blame(result, PlaylistError, "the channel playlists")
 
 
-def fetch_items(cfg: Config, playlist_id: str, limit: int = 300,
+# How far down one playlist is read. A list longer than this is stored only
+# this far, so what Weave holds of it may stop short of the list itself.
+ITEM_CAP = 300
+
+
+def fetch_items(cfg: Config, playlist_id: str, limit: int = ITEM_CAP,
                 throttle: Throttle | None = None, timeout: float = 300.0,
                 cancel: threading.Event | None = None) -> tuple[list[PlaylistItem], int]:
     command = [

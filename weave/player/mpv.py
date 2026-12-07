@@ -468,6 +468,20 @@ def looping(value) -> bool:
     return value not in (False, None, "no", 0, "0")
 
 
+def _named_list(urls, titles: dict[str, str] | None = None) -> str:
+    """Addresses as one playlist mpv reads straight from the address itself,
+    each under its title where one is known: the shape mpv's own yt-dlp hook
+    hands it a playlist in. A title is kept to one line, so nothing in it can
+    start an entry of its own."""
+    lines = ["#EXTM3U"]
+    for url in urls:
+        title = " ".join(str((titles or {}).get(url) or "").split())
+        if title:
+            lines.append(f"#EXTINF:0,{title}")
+        lines.append(url)
+    return "memory://" + "\n".join(lines) + "\n"
+
+
 def _ask(sock: socket.socket, name: str):
     """One property of a player, over a socket that also carries its events.
     None when it did not answer in time."""
@@ -567,10 +581,15 @@ class Player(QObject):
         except OSError:
             return False
 
-    def queue_after(self, urls: list[str], before: list[str] | tuple = ()) -> bool:
+    def queue_after(self, urls: list[str], before: list[str] | tuple = (),
+                    titles: dict[str, str] | None = None) -> bool:
         """Put these after what mpv is playing, in this order, and `before`
         ahead of it, so a list handed over from its middle is the whole list
         with the pressed one in its place. Says whether they went.
+
+        Each goes in under the title given for its address, the way the entries
+        of a playlist mpv expanded itself are named, so its own list reads as
+        names rather than as addresses until each is reached.
 
         Not while its queue mode is on, which it shows by looping the playlist
         for ever: there a press adds the one video it was for and nothing else,
@@ -593,12 +612,12 @@ class Player(QObject):
                 count = _ask(sock, "playlist-count") if before else 0
                 if before and not isinstance(count, int):
                     return False
-                for place, url in enumerate(before):
-                    self._say(sock, "loadfile", url, "append")
-                    self._say(sock, "playlist-move", count + place, place)
-                for url in urls:
-                    sock.sendall(json.dumps(
-                        {"command": ["loadfile", url, "append"]}).encode() + b"\n")
+                if before:
+                    self._say(sock, "loadlist", _named_list(before, titles), "append")
+                    for place in range(len(before)):
+                        self._say(sock, "playlist-move", count + place, place)
+                if urls:
+                    self._say(sock, "loadlist", _named_list(urls, titles), "append")
                 # Answered only after everything sent before it has been taken.
                 # Closing straight away lost the last of them, measured.
                 _ask(sock, "playlist-count")

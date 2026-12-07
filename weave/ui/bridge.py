@@ -618,10 +618,11 @@ class Bridge(QObject):
         # often, as the panel's read described it. It is not stored.
         self._mpv_met: dict | None = None
         self._seek_on_start: tuple[str, int, float] | None = None
-        # The rest of a turned round playlist or of a box, put around the
-        # pressed video once mpv reports it: what follows it, when it was
-        # asked for, and what comes ahead of it.
-        self._queue_on_start: tuple[str, list[str], float, list[str]] | None = None
+        # The rest of a playlist or of a box, put around the pressed video
+        # once mpv reports it: what follows it, when it was asked for, what
+        # comes ahead of it, and what each of those is called.
+        self._queue_on_start: tuple[str, list[str], float, list[str],
+                                    dict[str, str]] | None = None
         self._heard_waiting: list[str] = []
         self._pending_members: tuple[str, str] | None = None
         self._members_cleared = ""
@@ -4644,34 +4645,53 @@ class Bridge(QObject):
         url = row["url"]
         self._queue_on_start = None
         if self._view_kind == PLAYLIST and self._view_playlist and not login:
-            if self._db.playlist_reversed(self._view_playlist):
-                # mpv plays a playlist address from its start onwards and has
-                # no way to be told otherwise through the wrapper. So the video
-                # pressed goes over alone and the rest follow it, in the order
-                # shown, put after it once mpv reports it.
-                self._queue_on_start = (row["key"], self._following_in_playlist(row["key"]),
-                                        time.monotonic(), [])
+            # Opened from a playlist, so the playlist is what mpv is given,
+            # starting on the video that was clicked, or the window closes
+            # after one and the list is not a list. The video pressed goes over
+            # alone and the rest are put around it once mpv reports it, in the
+            # order shown, which is the only way mpv plays a turned round list
+            # at all. And only the rest that can be played: the address of the
+            # list had mpv read it from YouTube, private and deleted entries
+            # and all, and it stumbled on each when it got there.
+            reversed_ = self._db.playlist_reversed(self._view_playlist)
+            if reversed_ or not self._playlist_may_stop_short():
+                before, after, titles = self._playlist_around(row["key"])
+                self._queue_on_start = (row["key"], after, time.monotonic(), before, titles)
             else:
-                # Opened from a playlist, so the playlist is what is handed
-                # over, starting on the video that was clicked. Otherwise the
-                # window closes after one and the list is not a list.
+                # Stored only as far as a reading goes, so the list's own
+                # address is the only way to the rest of it.
                 url = ids.playlist_watch_url(row["key"].split(":", 1)[1], self._view_playlist)
         if live and login is None and self._ask_whether_it_is_still_live(
                 row["key"], url, str(row.get("title") or "")):
             return
         self._hand_over(row["key"], url, str(row.get("title") or ""), login, live)
 
-    def _following_in_playlist(self, key: str) -> list[str]:
-        """The addresses after one video of the open playlist, in the order it
-        is drawn. What would only be refused is left out: a video behind a
-        membership not held, and one YouTube no longer has."""
-        rows = self._db.playlist_items(self._view_playlist)
+    def _playlist_around(self, key: str) -> tuple[list[str], list[str], dict[str, str]]:
+        """The addresses ahead of one video of the open playlist and after it,
+        in the order it is drawn, and what each is called. What would only be
+        refused is left out: a video behind a membership not held, and one
+        YouTube no longer has."""
+        rows = self._db.playlist_items(self._view_playlist, limit=100000)
         keys = [row["key"] for row in rows]
         if key not in keys:
-            return []
-        return [ids.watch_url("youtube", row["ext_id"]) for row in rows[keys.index(key) + 1:]
-                if not (row["members_only"] and not row["member_of"])
-                and row["title"] not in flatlist.UNAVAILABLE_TITLES]
+            return [], [], {}
+        playable = [row for row in rows
+                    if row["key"] == key
+                    or (not (row["members_only"] and not row["member_of"])
+                        and row["title"] not in flatlist.UNAVAILABLE_TITLES)]
+        at = [row["key"] for row in playable].index(key)
+        addresses = [ids.watch_url("youtube", row["ext_id"]) for row in playable]
+        titles = {address: row["title"] or "" for address, row in zip(addresses, playable)
+                  if row["key"] != key}
+        return addresses[:at], addresses[at + 1:], titles
+
+    def _playlist_may_stop_short(self) -> bool:
+        """Whether what is stored of the open playlist may be less than the
+        list: a reading stops at a fixed depth, and what it left out as private
+        or deleted counts towards that depth too."""
+        found = self._db.playlist(self._view_playlist) or {}
+        held = len(self._db.playlist_items(self._view_playlist, limit=100000))
+        return held + int(found.get("skipped") or 0) >= playlist_source.ITEM_CAP
 
     def _hand_over(self, key: str, url: str, title: str,
                    login: str | None, live: bool) -> None:
@@ -4840,7 +4860,8 @@ class Bridge(QObject):
             return
         if len(rows) > 1:
             self._queue_on_start = (first["key"], [row["url"] for row in rows[1:]],
-                                    time.monotonic(), [])
+                                    time.monotonic(), [],
+                                    {row["url"]: str(row.get("title") or "") for row in rows[1:]})
         if self._player.play(first["url"], live=bool(first.get("isLive"))):
             self._set_status(f"playing {first.get('title') or 'the box'}")
             self._set_starting(first["key"])
@@ -6517,8 +6538,9 @@ class Bridge(QObject):
                 return
             urls = [ids.watch_url("youtube", row["videoId"]) for row in rows]
             if 0 <= first < len(urls):
+                titles = {url: str(row.get("title") or "") for url, row in zip(urls, rows)}
                 self._queue_on_start = (song["key"], urls[first + 1:], time.monotonic(),
-                                        urls[:first])
+                                        urls[:first], titles)
         picture = qml_source(song["thumbnail_url"]) if song["thumbnail_url"] else ""
         self._watch_song(song["key"], song["title"], song={**song, "thumbnail": picture})
 
@@ -7621,7 +7643,7 @@ class Bridge(QObject):
         if following and following[0] == key:
             self._queue_on_start = None
             if time.monotonic() - following[2] < SEEK_ON_START_LIMIT_S:
-                self._player.queue_after(following[1], following[3])
+                self._player.queue_after(following[1], following[3], following[4])
 
     @Slot(int)
     def seekVideo(self, seconds: int) -> None:

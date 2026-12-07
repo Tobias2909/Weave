@@ -282,7 +282,7 @@ class WatchedInMpv(unittest.TestCase):
         Bridge.showMusicTab(bridge, box)
         Bridge.watchSong(bridge, "tab", 2, -1)
         self.assertEqual(handed, [("yt:ccccccccccc", "https://www.youtube.com/watch?v=ccccccccccc")])
-        key, after, _at, before = bridge._queue_on_start
+        key, after, _at, before, titles = bridge._queue_on_start
         self.assertEqual(key, "yt:ccccccccccc")
         self.assertEqual([u.rsplit("=", 1)[1] for u in before], ["aaaaaaaaaaa", "bbbbbbbbbbb"])
         self.assertEqual([u.rsplit("=", 1)[1] for u in after], ["ddddddddddd"])

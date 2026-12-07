@@ -72,9 +72,10 @@ class WhatFollowsThePressedVideo(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         pressed = self.db.playlist_items("PLturn")[1]["key"]          # Video 2
-        following = Bridge._following_in_playlist(self.bridge, pressed)
+        before, following, _titles = Bridge._playlist_around(self.bridge, pressed)
         self.assertEqual([url.rsplit("=", 1)[1] for url in following],
                          ["vid1aaaaaaa", "vid0aaaaaaa"])
+        self.assertEqual([url.rsplit("=", 1)[1] for url in before], ["vid3aaaaaaa"])
 
     def test_what_would_only_be_refused_is_left_out(self):
         from weave.ui.bridge import Bridge
@@ -83,7 +84,7 @@ class WhatFollowsThePressedVideo(unittest.TestCase):
             conn.execute("UPDATE playlist_items SET title='[Deleted video]' "
                          "WHERE ext_id='vid1aaaaaaa'")
         pressed = self.db.playlist_items("PLturn")[0]["key"]          # Video 3
-        following = Bridge._following_in_playlist(self.bridge, pressed)
+        _before, following, _titles = Bridge._playlist_around(self.bridge, pressed)
         self.assertEqual([url.rsplit("=", 1)[1] for url in following],
                          ["vid2aaaaaaa", "vid0aaaaaaa"])
 
@@ -136,6 +137,23 @@ class PutAfterItInARealPlayer(unittest.TestCase):
         names = [entry["filename"] for entry in self.say(["get_property", "playlist"])]
         self.assertEqual(names, [*before, "av://lavfi:sine=duration=30", *after])
         self.assertEqual(self.say(["get_property", "playlist-pos"]), 2)
+
+    def test_each_goes_in_under_its_title(self):
+        """Named the way mpv names the entries of a list it read itself, so
+        its own list reads as names until each is reached, and still played
+        from its own address, which is what its resume file is named after."""
+        before = ["av://lavfi:sine=frequency=100:duration=5"]
+        after = ["av://lavfi:sine=frequency=600:duration=5",
+                 "av://lavfi:sine=frequency=700:duration=5"]
+        titles = {before[0]: "The one before", after[0]: "The next, with, commas"}
+        self.assertTrue(self.player.queue_after(after, before, titles))
+        time.sleep(0.3)
+        entries = self.say(["get_property", "playlist"])
+        self.assertEqual([entry["filename"] for entry in entries],
+                         [*before, "av://lavfi:sine=duration=30", *after])
+        self.assertEqual([entry.get("title") for entry in entries],
+                         ["The one before", None, "The next, with, commas", None])
+        self.assertEqual(self.say(["get_property", "playlist-pos"]), 1)
 
     def test_not_while_queue_mode_loops_the_playlist(self):
         self.say(["set_property", "loop-playlist", "inf"])
