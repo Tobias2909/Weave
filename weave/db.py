@@ -1803,7 +1803,7 @@ class Database:
         columns come back empty rather than absent.
         """
         row = self.conn.execute(
-            "SELECT v.*, c.title AS channel_title, c.avatar_url, "
+            "SELECT v.*, c.title AS channel_title, c.avatar_url, c.member_of, "
             "       w.video_key IS NOT NULL AS watched "
             "FROM videos v JOIN channels c ON c.key = v.channel_key "
             "LEFT JOIN watched w ON w.video_key = v.key WHERE v.key=?", (key,)).fetchone()

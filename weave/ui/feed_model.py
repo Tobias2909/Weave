@@ -242,6 +242,18 @@ class FeedModel(QAbstractListModel):
             "progress": 0.0,
         }
 
+    def note_progress(self, key: str, share: float) -> None:
+        """How far one of the rows shown got, without reading the rest again."""
+        for index, row in enumerate(self._rows):
+            if row["key"] == key and row["progress"] != share:
+                row["progress"] = share
+                self.dataChanged.emit(self.index(index), self.index(index))
+
+    def shaped(self, row) -> dict:
+        """A stored row as a card has it, for a video that is not among the
+        cards shown."""
+        return self._build(row)
+
     def row_at(self, row: int) -> dict | None:
         """The whole row, for the places that need more than its key."""
         return self._rows[row] if 0 <= row < len(self._rows) else None

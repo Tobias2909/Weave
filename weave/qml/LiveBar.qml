@@ -18,6 +18,12 @@ Rectangle {
     property string menuKey: ""
     property bool menuHidden: false
 
+    function askAboutStream(key, hidden) {
+        bar.menuKey = key
+        bar.menuHidden = hidden
+        streamMenu.popup()
+    }
+
     // Nothing is shown until the first check has answered. Twitch takes a
     // few seconds and YouTube is instant, so revealing on the first thing to
     // arrive made the bar appear, then grow again a moment later. One reveal,
@@ -280,11 +286,7 @@ Rectangle {
                 TapHandler { onTapped: App.playLive(streamCard.channelKey) }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: {
-                        bar.menuKey = streamCard.channelKey
-                        bar.menuHidden = streamCard.isHidden
-                        streamMenu.popup()
-                    }
+                    onTapped: bar.askAboutStream(streamCard.channelKey, streamCard.isHidden)
                 }
 
                 Item {

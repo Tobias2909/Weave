@@ -6,6 +6,10 @@ import QtQuick.Layouts
 // shows whatever is on screen even when mpv moved on by itself.
 Rectangle {
     id: panel
+
+    // A right press on the picture, for the menu the video's card has.
+    signal cardMenuRequested()
+
     // Read as a colour first. The roles are handed over as text, and asking
     // a piece of text for its red gives nothing, which builds a black bar.
     //
@@ -147,10 +151,16 @@ Rectangle {
             spacing: 10
 
             RoundedImage {
+                objectName: "detailPicture"
                 width: parent.width
                 height: width * 9 / 16
                 radius: 8
                 source: App.detail.thumbnail ? App.detail.thumbnail : ""
+
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: if (App.detail.key) panel.cardMenuRequested()
+                }
             }
 
             Label {

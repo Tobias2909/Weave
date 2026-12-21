@@ -1777,6 +1777,24 @@ class Smoke:
             bridge.setPanelWidth(was)
             bridge.closeDetail()
             return
+        # The picture at the top is the video's card in the panel, so a right
+        # press on it opens the menu a card has, about this video.
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtTest import QTest
+
+        picture = find(window, "detailPicture")
+        menu = find(window, "videoMenu")
+        write(window, "menuKey", "")
+        at = picture.mapToScene(QPointF(read(picture, "width") / 2,
+                                        read(picture, "height") / 2))
+        QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier,
+                         QPoint(round(at.x()), round(at.y())))
+        settle(0.4)
+        self.check("a right press on the panel's picture opens the card's menu for it",
+                   bool(read(menu, "opened")) and read(window, "menuKey") == key,
+                   f"open {read(menu, 'opened')}, about {read(window, 'menuKey')}")
+        menu.close()
+        settle(0.2)
         # A reply starts where the words it answers start, past that
         # comment's picture, so the two cannot be read as one list. At the old
         # eighteen pixels its picture sat half under its parent's.

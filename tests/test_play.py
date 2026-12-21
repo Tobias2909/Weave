@@ -49,6 +49,9 @@ class Model:
     def row_for_key(self, key):
         return self._rows.get(key)
 
+    def shaped(self, row):
+        return dict(row)
+
 
 class Music:
     def __init__(self):
@@ -97,6 +100,10 @@ def make_bridge(rows):
     bridge._pending_members = None
     bridge._members_cleared = ""
     bridge._web_results = []
+    # What is known of a video the page shows no card for. Nothing, unless a
+    # test says otherwise.
+    bridge.known = {}
+    bridge._video_for_detail = bridge.known.get
     bridge.launched = []
     bridge._launch = lambda worker: bridge.launched.append(worker) or True
     bridge.card_notes = []
@@ -233,6 +240,29 @@ class PlayRefusesAnAnnouncedVideo(unittest.TestCase):
         Bridge.play(bridge, "yt:missing")
         self.assertEqual(bridge._player.calls, [])
         self.assertEqual(bridge.opened, [])
+
+    def test_a_video_with_no_card_on_the_page_plays_from_what_is_known_of_it(self):
+        # The menu on the picture in the panel, where the video can be one no
+        # page is showing.
+        from weave.ui.bridge import Bridge
+
+        bridge = make_bridge([])
+        row = ordinary_row()
+        bridge.known[row["key"]] = row
+        Bridge.watchCard(bridge, row["key"])
+        self.assertEqual(bridge._player.calls, [(row["url"], None, False)])
+
+    def test_and_does_not_bring_the_playlist_on_the_page_with_it(self):
+        from weave.ui.bridge import Bridge
+
+        bridge = make_bridge([])
+        bridge._view_kind = "playlist"
+        bridge._view_playlist = "PLsomething"
+        row = ordinary_row()
+        bridge.known[row["key"]] = row
+        Bridge.watchCard(bridge, row["key"])
+        self.assertEqual(bridge._player.calls, [(row["url"], None, False)])
+        self.assertIsNone(bridge._queue_on_start)
 
 
 class AnAnnouncementWhoseTimeHasPassed(unittest.TestCase):

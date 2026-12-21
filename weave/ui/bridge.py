@@ -1341,6 +1341,16 @@ class Bridge(QObject):
         met = self._mpv_met
         return met if met and met["key"] == key else None
 
+    def _card(self, key: str) -> dict | None:
+        """A video as its card has it, whether or not the page shows one. The
+        menu of a card also opens on the picture of what is playing, which can
+        be a video from anywhere."""
+        shown = self._model.row_for_key(key)
+        if shown is not None:
+            return shown
+        row = self._video_for_detail(key)
+        return self._model.shaped(row) if row else None
+
     def _get_detail(self) -> dict:
         detail = self._detail_for(self._detail_key)
         row = self._video_for_detail(self._detail_key) if detail else None
@@ -1451,6 +1461,8 @@ class Bridge(QObject):
             "dislikesText": "",
             "watched": False,
             "isLive": True,
+            # For its menu, which offers to bring a hidden one back.
+            "isHidden": key in self._db.hidden_streams(),
         }
 
     def _get_detail_open(self) -> bool:
@@ -2482,7 +2494,7 @@ class Bridge(QObject):
         """
         if not key:
             return
-        row = self._model.row_for_key(key) or {}
+        row = self._card(key) or {}
         # The address without the wrapper the window reads it through. What is
         # stored is stored plain, or wrapping it again on the way back out
         # would throw it away.
@@ -4608,7 +4620,7 @@ class Bridge(QObject):
     def _play_card(self, key: str, listen: bool) -> None:
         """A card played. Where its cards are songs, `listen` sends it to the
         music, the way the press means it there."""
-        row = self._model.row_for_key(key)
+        row = self._card(key)
         if not row:
             return
         if row.get("isLocked") and key != self._members_cleared:
@@ -4648,7 +4660,8 @@ class Bridge(QObject):
         live = bool(row["isLive"]) or login is not None
         url = row["url"]
         self._queue_on_start = None
-        if self._view_kind == PLAYLIST and self._view_playlist and not login:
+        if (self._view_kind == PLAYLIST and self._view_playlist and not login
+                and self._model.row_for_key(key) is not None):
             # Opened from a playlist, so the playlist is what mpv is given,
             # starting on the video that was clicked, or the window closes
             # after one and the list is not a list. The video pressed goes over
@@ -4820,7 +4833,7 @@ class Bridge(QObject):
         the queue it plays at once, the way the music's does."""
         if self._video is None or not key:
             return
-        row = self._model.row_for_key(key) or {}
+        row = self._card(key) or {}
         if row.get("isUpcoming"):
             self._set_notice("That stream has not started yet", clear_after_s=4)
             return
@@ -5314,7 +5327,7 @@ class Bridge(QObject):
         the first is being answered is the same question."""
         if self._members_check is not None and self._members_check.isRunning():
             return
-        row = self._model.row_for_key(key) or {}
+        row = self._card(key) or {}
         ext_id = key.split(":", 1)[1] if key.startswith("yt:") else ""
         if not ext_id:
             self._set_notice(MEMBERS_NOTICE, 6)
@@ -5405,14 +5418,15 @@ class Bridge(QObject):
         address lands in the list at that video, which is what the address in
         a browser's own bar would have been.
         """
-        row = self._model.row_for_key(key)
+        row = self._card(key)
         if not row and self._companion_card(key) is not None:
             row = {"url": ids.watch_url("youtube", key.split(":", 1)[1])}
         if not row:
             return
         url = row["url"]
         if self._view_kind == PLAYLIST and self._view_playlist \
-                and not key.startswith("twitch:"):
+                and not key.startswith("twitch:") \
+                and self._model.row_for_key(key) is not None:
             url = ids.playlist_watch_url(key.split(":", 1)[1], self._view_playlist)
         QGuiApplication.clipboard().setText(url)
         self._set_status("address copied")
@@ -6609,7 +6623,7 @@ class Bridge(QObject):
     def _card_song(self, key: str) -> dict | None:
         """A video card as a box keeps a song. The channel it is on stands for
         whoever made it, which is all a card knows about that."""
-        row = self._model.row_for_key(key) if key.startswith("yt:") else None
+        row = self._card(key) if key.startswith("yt:") else None
         if not row:
             return self._companion_song(key)
         channel = str(row.get("channelKey") or "")

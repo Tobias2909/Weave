@@ -180,6 +180,18 @@ ApplicationWindow {
     property string menuChannelKey: ""
     property bool menuWatched: false
 
+    // The menu of a card, from the card itself or from the picture of what is
+    // playing in the panel, which is the same video.
+    function askAboutCard(key, channelKey, watched) {
+        root.menuKey = key
+        root.menuChannelKey = channelKey
+        root.menuWatched = watched
+        cardMusicBoxMenu.holding = App.cardSongBoxes(key)
+        cardVideoBoxMenu.holding = App.boxesHolding(key)
+        cardGroupMenu.holding = App.groupsHolding(channelKey)
+        videoMenu.popup()
+    }
+
     // The name popup serves boxes and groups alike, so it carries which of
     // the two it is acting on. The key is the video for a box and the channel
     // for a group, and is empty when the popup was opened from the sidebar
@@ -1314,6 +1326,15 @@ ApplicationWindow {
         anchors.topMargin: liveBar.visible ? 0 : banner.height
         anchors.bottom: miniPlayer.top
         restingWidth: App.panelWidth
+        // A stream has a card in the bar rather than in the grid, and the menu
+        // that goes with it.
+        onCardMenuRequested: {
+            var shown = App.detail
+            if (shown.key.startsWith("twitch:"))
+                liveBar.askAboutStream(shown.key, shown.isHidden === true)
+            else
+                root.askAboutCard(shown.key, shown.channelKey, shown.watched)
+        }
         visible: App.detailOpen && App.viewKind !== "music"
                  && App.viewKind !== "nowplaying" && App.viewKind !== "watching"
                  && App.viewKind !== "companion"
@@ -2395,15 +2416,8 @@ ApplicationWindow {
                 onPlayRequested: App.play(model.key)
                 onListenRequested: App.playAudio(model.key)
                 onChannelRequested: App.openChannel(model.channelKey)
-                onMenuRequested: {
-                    root.menuKey = model.key
-                    root.menuChannelKey = model.channelKey
-                    root.menuWatched = model.watched
-                    cardMusicBoxMenu.holding = App.cardSongBoxes(model.key)
-                    cardVideoBoxMenu.holding = App.boxesHolding(model.key)
-                    cardGroupMenu.holding = App.groupsHolding(model.channelKey)
-                    videoMenu.popup()
-                }
+                onMenuRequested: root.askAboutCard(model.key, model.channelKey,
+                                                   model.watched)
             }
         }
 
