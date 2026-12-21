@@ -246,6 +246,16 @@ SHELVES = ("Listen again", "Quick picks", "Covers and remixes", "Long listens")
 # A box of songs, which makes the tabs over the music page something to see.
 BOX = ("Late drives", (1, 2, 4, 6, 8, 9, 10, 12, 13, 7, 11, 0, 3, 5))
 
+# Marked with the heart, enough of them for the two rows a shelf has, and the
+# addresses kept beside them, a row of their own.
+FAVOURITES = (0, 3, 5, 1, 9, 12, 7, 10)
+STATIONS = [
+    ("Lofi radio, all night", 7),
+    ("Rain on a tin roof", 23),
+    ("Piano for late hours", 14),
+    ("Live from the pier", 31),
+]
+
 # Words for the song playing in the Now playing picture, timed the way the
 # music service times them. Written for the picture, nobody's song.
 LYRICS = [
@@ -461,7 +471,7 @@ def seed(theme: str, height: int = HEIGHT) -> None:
         for index in range(9):
             conn.execute("UPDATE music_history SET played_at=?, plays=? WHERE ext_id=?",
                          (NOW - index * 2_400 - 600, 1 + index % 4, f"mocktrack{index:03d}"))
-    for index in (0, 3, 5):
+    for index in FAVOURITES:
         title, artist, seconds = TRACKS[index]
         db.set_music_favorite(f"mocktrack{index:03d}", True, title, artist,
                               thumb(f"track{index:02d}", index + 40, 320, 320), seconds)
@@ -484,10 +494,10 @@ def seed(theme: str, height: int = HEIGHT) -> None:
         for index, title in enumerate(SHELVES)
     ]))
     db.set_state("music_shelves_at", str(NOW))
-    db.add_source("Lofi radio, all night", "https://www.youtube.com/watch?v=mockstream1",
-                  live=True)
-    db.set_source_details("https://www.youtube.com/watch?v=mockstream1",
-                          "Lofi radio, all night", thumb("radio", 7, 320, 320))
+    for index, (title, seed_of) in enumerate(STATIONS, start=1):
+        url = f"https://www.youtube.com/watch?v=mockstream{index}"
+        db.add_source(title, url, live=True)
+        db.set_source_details(url, title, thumb(f"radio{index}", seed_of, 320, 320))
     db.close()
 
 
