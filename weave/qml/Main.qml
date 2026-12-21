@@ -1147,6 +1147,16 @@ ApplicationWindow {
                     onRevealRequested: root.revealRow(this)
                 }
 
+                SidebarRow {
+                    objectName: "recommendedRow"
+                    width: sidebarColumn.width
+                    label: "Recommended"
+                    count: 0
+                    selected: App.viewKind === "recommended"
+                    onActivated: App.showRecommended()
+                    onRevealRequested: root.revealRow(this)
+                }
+
                 // mpv's own queue beside YouTube's suggestions. With videos
                 // played in the window there is no mpv queue to show, and the
                 // video page carries the suggestions itself.
@@ -1158,15 +1168,6 @@ ApplicationWindow {
                     count: 0
                     selected: App.viewKind === "companion"
                     onActivated: App.showCompanion()
-                    onRevealRequested: root.revealRow(this)
-                }
-
-                SidebarRow {
-                    width: sidebarColumn.width
-                    label: "Recommended"
-                    count: 0
-                    selected: App.viewKind === "recommended"
-                    onActivated: App.showRecommended()
                     onRevealRequested: root.revealRow(this)
                 }
 

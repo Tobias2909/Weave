@@ -8,7 +8,8 @@ from PySide6.QtCore import QObject
 
 from weave.config import Config
 from weave.sources import watchnext
-from weave.ui.bridge import COMPANION, COMPANION_CHIP_STATE, WATCHING, WATCH_CHIP_STATE, Bridge
+from weave.ui.bridge import (COMPANION, COMPANION_CHIP_STATE, RECOMMENDED, WATCHING,
+                             WATCH_CHIP_STATE, Bridge)
 
 from .support import scratch_db
 
@@ -46,6 +47,18 @@ class FakePlayer:
             self.said.append((name, args, kwargs))
             return self.alive
         return call
+
+
+class TheOrderOfTheSidebar(unittest.TestCase):
+    def test_the_wheel_passes_recommended_before_the_companion(self):
+        # The order the rows are drawn in, which the walk checks beside this.
+        bridge = make(self)
+        bridge._get_videos_in_weave = lambda: False
+        kinds = [kind for kind, _ in Bridge._selectable(bridge)]
+        at = kinds.index(RECOMMENDED)
+        self.assertEqual(kinds[at:at + 2], [RECOMMENDED, COMPANION])
+        bridge._get_videos_in_weave = lambda: True
+        self.assertNotIn(COMPANION, [kind for kind, _ in Bridge._selectable(bridge)])
 
 
 def make(test, alive=True):

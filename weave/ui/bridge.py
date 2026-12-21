@@ -2152,9 +2152,9 @@ class Bridge(QObject):
         # to mpv.
         if self._video is not None and self._video.hasQueue:
             entries.append((WATCHING, -1))
+        entries.append((RECOMMENDED, -1))
         if not self._get_videos_in_weave():
             entries.append((COMPANION, -1))
-        entries.append((RECOMMENDED, -1))
         entries.append((HISTORY, -1))
         entries.append((MUSIC, -1))
         entries.extend((PLAYLIST, index) for index, _ in enumerate(self._sidebar_playlists()))

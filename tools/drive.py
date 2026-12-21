@@ -4460,6 +4460,18 @@ class Smoke:
         self.check("and the wheel reaches a box before Yours",
                    read(bridge, "viewKind") == "box" and read(bridge, "viewId") == box_id,
                    f"{read(bridge, 'viewKind')} {read(bridge, 'viewId')}")
+        # Recommended is over the companion, on the page and under the wheel.
+        rows = [find(window, name) for name in ("recommendedRow", "companionRow")]
+        if None not in rows and bool(read(rows[1], "visible")):
+            bridge.showRecommended()
+            settle(0.3)
+            bridge.stepSelection(1)
+            settle(0.3)
+            self.check("Recommended is over Companion, and the wheel goes that way too",
+                       read(rows[0], "y") < read(rows[1], "y")
+                       and read(bridge, "viewKind") == "companion",
+                       f"at {read(rows[0], 'y'):.0f} and {read(rows[1], 'y'):.0f}, "
+                       f"then {read(bridge, 'viewKind')}")
         bridge.selectGroup(-1)
         settle(0.3)
 
