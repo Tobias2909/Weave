@@ -10,7 +10,7 @@ its own window or in your `mpv`. Music has a player of its own.
 Nothing recommends anything in the feed, nothing autoplays, and everything
 Weave knows sits in one SQLite file in your home directory.
 
-https://github.com/user-attachments/assets/1bf1764e-1f51-4d7b-8c48-599ce9d67333
+https://github.com/user-attachments/assets/b4aa9957-d64e-44dc-a9e8-4f8068d85e33
 
 ## Features
 
