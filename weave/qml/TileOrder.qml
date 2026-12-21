@@ -18,7 +18,8 @@ Item {
     // The page that scrolls, and the grid inside it that holds the tiles.
     property Flickable list: null
     property Item grid: null
-    property int tileSize: 132
+    property int tileWidth: 132
+    property int tileHeight: 132
     property int spacing: 10
     property int count: 0
 
@@ -40,7 +41,8 @@ Item {
     property real barY: 0
     readonly property bool carrying: from >= 0
 
-    readonly property real step: tileSize + spacing
+    readonly property real step: tileWidth + spacing
+    readonly property real stepDown: tileHeight + spacing
     readonly property int columns: grid ? Math.max(1, Math.floor((grid.width + spacing) / step))
                                         : 1
 
@@ -65,17 +67,17 @@ Item {
         order.viewY = here.y
         var inGrid = order.grid.mapFromItem(null, order.sceneX, order.sceneY)
         var rows = Math.max(1, Math.ceil(order.count / order.columns))
-        var row = Math.max(0, Math.min(rows - 1, Math.floor(inGrid.y / order.step)))
+        var row = Math.max(0, Math.min(rows - 1, Math.floor(inGrid.y / order.stepDown)))
         // In front of a tile while the pointer is on its left half, behind it
         // once past the middle.
         var col = Math.max(0, Math.min(order.columns,
-                                       Math.floor((inGrid.x - order.tileSize / 2) / order.step)
+                                       Math.floor((inGrid.x - order.tileWidth / 2) / order.step)
                                        + 1))
         var onRow = Math.min(order.columns, order.count - row * order.columns)
         col = Math.min(col, onRow)
         order.at = row * order.columns + col
         var bar = order.grid.mapToItem(order, col * order.step - order.spacing / 2,
-                                       row * order.step)
+                                       row * order.stepDown)
         order.barX = bar.x
         order.barY = bar.y
     }
@@ -173,8 +175,8 @@ Item {
         objectName: "tileCarried"
         visible: order.carrying
         enabled: false
-        width: Math.round(order.tileSize * 0.72)
-        height: width
+        width: Math.round(order.tileWidth * 0.72)
+        height: Math.round(order.tileHeight * 0.72)
         x: Math.max(0, Math.min(order.width - width, order.viewX + 14))
         y: Math.max(0, Math.min(order.height - height, order.viewY + 14))
         opacity: 0.9
@@ -198,7 +200,7 @@ Item {
         x: order.barX - width / 2
         y: order.barY
         width: 4
-        height: order.tileSize
+        height: order.tileHeight
         radius: 2
         color: Theme.colors.accent
     }

@@ -14,10 +14,16 @@ Item {
     // part of themselves that scrolls.
     readonly property Item body: layout
 
-    // A tile and the gap after it. The two row band has to count how many fit
-    // across, so the size lives here rather than being left to each tile.
-    readonly property int tileSize: 132
-    readonly property int tileSpacing: 10
+    // Wide tiles that fill the page from edge to edge, as the companion's do:
+    // as many as fit at their smallest, and what is left over shared between
+    // them. The size lives here since the shelves, a box and a section in full
+    // all lay the same tiles out.
+    readonly property int smallestTile: 250
+    readonly property int tileSpacing: 12
+    readonly property int perRow:
+        Math.max(2, Math.floor((layout.width + tileSpacing) / (smallestTile + tileSpacing)))
+    readonly property int tileWidth: Math.floor((layout.width + tileSpacing) / perRow) - tileSpacing
+    readonly property int tileHeight: Math.round(tileWidth * 9 / 16)
 
     // The one section opened in full, empty when the page is not on one. The
     // shelves, one section in full and a track list are the three things this
@@ -41,7 +47,7 @@ Item {
     // or a whole section has its own way back to it.
     readonly property bool onHome: App.musicResults.length === 0 && !view.onShelfPage
 
-    // Right pressing a song offers to keep it. One menu for both the two rows
+    // Right pressing a song offers to keep it. One menu for both the shelves
     // and the whole section page, told which tile it was opened on.
     property int askedShelf: -1
     property int askedItem: -1
@@ -463,7 +469,8 @@ Item {
                 parent: boxArea
                 list: boxArea
                 grid: boxFlow
-                tileSize: view.tileSize
+                tileWidth: view.tileWidth
+                tileHeight: view.tileHeight
                 spacing: view.tileSpacing
                 count: App.musicTabSongs.length
                 onDropped: (from, before) => App.moveMusicTabSong(from, before)
@@ -533,8 +540,8 @@ Item {
                             id: boxTile
                             required property var modelData
                             required property int index
-                            width: view.tileSize
-                            height: view.tileSize
+                            width: view.tileWidth
+                            height: view.tileHeight
                             // Where it was taken from stays marked while it
                             // is carried.
                             opacity: tileOrder.from === index ? 0.35 : 1.0
@@ -577,7 +584,7 @@ Item {
             ColumnLayout {
                 id: shelfColumn
                 width: shelfArea.width
-                spacing: 16
+                spacing: 26
 
                 Repeater {
                     model: App.musicShelves
@@ -589,32 +596,27 @@ Item {
                         // without colliding with its own index.
                         readonly property int shelfIndex: index
                         readonly property bool saved: modelData.kind === "saved"
-                        // Two rows and no more, so a section stays something
-                        // glanced at rather than a page in its own right. How
-                        // many fit across is worked out rather than assumed,
-                        // since the window is resized and the tiles are not.
-                        readonly property int columns:
-                            Math.max(1, Math.floor((width + view.tileSpacing)
-                                                   / (view.tileSize + view.tileSpacing)))
+                        // One row and no more, so a section stays something
+                        // glanced at rather than a page in its own right. What
+                        // does not fit is behind See all, beside the heading.
                         readonly property int total: modelData.items.length
-                        readonly property bool overflowing: total > columns * 2
-                        // The last place of the two rows belongs to the tile
-                        // that opens the whole section, so what does not fit
-                        // is still reachable rather than quietly gone.
-                        readonly property int shown: overflowing ? columns * 2 - 1 : total
+                        readonly property int shown: Math.min(total, view.perRow)
+                        readonly property bool overflowing: total > shown
                         Layout.fillWidth: true
                         spacing: 8
 
                         RowLayout {
                             Layout.fillWidth: true
+                            // As tall without the button as with it, so every
+                            // heading is as far from its tiles.
+                            Layout.preferredHeight: 28
                             spacing: 8
 
                             Label {
                                 textFormat: Text.PlainText
-                                text: shelf.modelData.title.toUpperCase()
-                                color: Theme.colors.textMuted
-                                font.pixelSize: 10
-                                font.letterSpacing: 1.2
+                                text: shelf.modelData.title
+                                color: Theme.colors.text
+                                font.pixelSize: 16
                                 font.weight: Font.DemiBold
                             }
 
@@ -623,6 +625,13 @@ Item {
                             // sidebar, rather than in arrows on every heading.
 
                             Item { Layout.fillWidth: true }
+
+                            FlatButton {
+                                objectName: "seeAll" + shelf.shelfIndex
+                                visible: shelf.overflowing
+                                text: "See all " + shelf.total
+                                onClicked: App.openShelf(shelf.shelfIndex)
+                            }
                         }
 
                         Flow {
@@ -634,15 +643,15 @@ Item {
                                 MusicTile {
                                     required property var modelData
                                     required property int index
-                                    // A Flow skips what is not visible, so the
-                                    // rows beyond the second cost a delegate
-                                    // and no space.
+                                    // A Flow skips what is not visible, so what
+                                    // does not fit costs a delegate and no
+                                    // space, and no picture either.
                                     visible: index < shelf.shown
-                                    width: view.tileSize
-                                    height: view.tileSize
+                                    width: view.tileWidth
+                                    height: view.tileHeight
                                     title: modelData.title
                                     subtitle: modelData.subtitle
-                                    picture: modelData.thumbnail
+                                    picture: index < shelf.shown ? modelData.thumbnail : ""
                                     removable: shelf.saved
                                     // The name under a tile goes to whoever
                                     // made it, where the entry carries an
@@ -654,50 +663,6 @@ Item {
                                     onAskedFor: if (!shelf.saved)
                                                     view.askAbout(shelf.shelfIndex, index)
                                     onRemoveRequested: App.removeSource(modelData.sourceId)
-                                }
-                            }
-
-                            Rectangle {
-                                objectName: "seeAll" + shelf.shelfIndex
-                                visible: shelf.overflowing
-                                width: view.tileSize
-                                height: view.tileSize
-                                radius: 8
-                                // Solid, so the film is mixed into the
-                                // ground rather than laid over it.
-                                color: seeAllHover.hovered
-                                       ? Theme.washOver(Theme.colors.accent, 0.14,
-                                                        Theme.colors.surface)
-                                       : Theme.colors.surface
-                                border.width: 1
-                                border.color: seeAllHover.hovered ? Theme.colors.accent
-                                                                  : Theme.colors.border
-
-                                HoverHandler { id: seeAllHover }
-
-                                Column {
-                                    anchors.centerIn: parent
-                                    spacing: 3
-                                    Label {
-                                        textFormat: Text.PlainText
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        text: "See all"
-                                        color: Theme.colors.text
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                    }
-                                    Label {
-                                        textFormat: Text.PlainText
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        text: shelf.total + " in all"
-                                        color: Theme.colors.textMuted
-                                        font.pixelSize: 10
-                                    }
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    onClicked: App.openShelf(shelf.shelfIndex)
                                 }
                             }
                         }
@@ -761,8 +726,8 @@ Item {
                     MusicTile {
                         required property var modelData
                         required property int index
-                        width: view.tileSize
-                        height: view.tileSize
+                        width: view.tileWidth
+                        height: view.tileHeight
                         title: modelData.title
                         subtitle: modelData.subtitle
                         picture: modelData.thumbnail
@@ -770,7 +735,7 @@ Item {
                         subtitleLeads: (modelData.artistId || "") !== ""
                         onSubtitleChosen: App.openArtistChannel(modelData.artistId)
                         // Played through the section it belongs to, so a tile
-                        // does the same thing here as it does in the two rows.
+                        // does the same thing here as it does on its shelf.
                         onChosen: view.openShelf.kind === "saved"
                                   ? App.playSource(modelData.sourceId)
                                   : App.playShelfItem(view.openShelf.index, index)

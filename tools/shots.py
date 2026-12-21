@@ -791,9 +791,9 @@ def shot_themes(bridge, window) -> None:
 
 
 # Which theme each picture is taken in, what it does before the shutter, and
-# how tall the window is. A section of the music page is two rows deep, and a
-# row laid out below the fold is never given its pictures, so that one is
-# taken in a taller window rather than by scrolling to it.
+# how tall the window is. A row laid out below the fold is never given its
+# pictures, so the music page is taken in a taller window rather than by
+# scrolling to it.
 # A different theme in every picture, and none of them twice, because the
 # pictures are also the tour of what ships. Fourteen ship and thirteen are
 # taken here, nine of them in the readme. Only ones that

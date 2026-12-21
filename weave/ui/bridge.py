@@ -1702,8 +1702,8 @@ class Bridge(QObject):
         Shuffled once and remembered, not on every read. The section is read
         again whenever anything about music changes, so shuffling per read
         would make the tiles swap places under the pointer. The whole list is
-        handed over and the window shows two rows of it, so what is on those
-        two rows is a sample of everything kept rather than the newest few.
+        handed over and the window shows one row of it, so what is on that
+        row is a sample of everything kept rather than the newest few.
         """
         rows = {row["ext_id"]: row for row in self._db.music_favorites()}
         if not rows:
@@ -5988,7 +5988,7 @@ class Bridge(QObject):
 
     @Slot(int)
     def openShelf(self, shelf_index: int) -> None:
-        """A whole shelf, rather than the two rows of it the view has room for.
+        """A whole shelf, rather than the one row of it the view has room for.
 
         Kept by name, so walking back onto it after the shelves were gathered
         again lands on the same section and not on whatever took its place.

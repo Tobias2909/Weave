@@ -393,7 +393,7 @@ def refuse_the_real_collection() -> None:
 
 def seed() -> None:
     """A channel with a few videos, so the grid and the menus have something
-    to act on, and a music section wider than the two rows it is shown in."""
+    to act on, and a music section longer than the row it is shown in."""
     refuse_the_real_collection()
     import json
     import time
@@ -420,7 +420,7 @@ def seed() -> None:
     ])
     # Written where the music view reads what was on the shelves last time, so
     # the sections are there without a request. Forty entries, which is more
-    # than two rows hold at any window width worth drawing, and each with a
+    # than a row holds at any window width worth drawing, and each with a
     # picture on disk so a missing one is a fault and not the network.
     art = artwork_file()
     db.set_state("music_shelves", json.dumps([{
@@ -1213,7 +1213,7 @@ class Smoke:
         settle(0.3)
 
     def music(self, bridge, window) -> None:
-        """The music page: two rows a section, the page behind them, and a
+        """The music page: one row a section, the page behind it, and a
         picture everywhere a track is drawn."""
         step("the music page")
         bridge.showMusic()
@@ -1222,11 +1222,14 @@ class Smoke:
         total = len(shelves[0]["items"]) if shelves else 0
         self.check("the music page has its sections", total > 0, f"{total} entries")
 
-        # Two rows, ending in the tile that opens the rest.
+        # One row from edge to edge, and the button that opens the rest.
         shelves_area = find(window, "shelfArea")
         tiles = visible_children(item_named(shelves_area, "shelfRow0"))
         more = item_named(shelves_area, "seeAll0")
-        self.check("a section is cut to two rows", 0 < len(tiles) < total,
+        row = item_named(shelves_area, "shelfRow0")
+        edge = max(read(tile, "x") + read(tile, "width") for tile in tiles)
+        self.check("a section is cut to one row", 0 < len(tiles) < total
+                   and len({read(tile, "y") for tile in tiles}) == 1,
                    f"{len(tiles)} tiles of {total}")
         self.check("the two rows end in a See all tile",
                    more is not None and bool(read(more, "visible")))

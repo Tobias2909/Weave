@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Controls
 
 // A video as a wide picture with its name across the bottom: smaller than a
-// card and larger than a song's square, for a page that is mostly pictures to
-// pick from rather than rows to read.
+// card, for a page that is mostly pictures to pick from rather than rows to
+// read.
 Item {
     id: tile
 
@@ -36,18 +36,14 @@ Item {
         }
     }
 
-    RoundedImage {
+    TileFace {
         anchors.fill: parent
-        radius: 8
-        source: tile.picture
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        radius: 8
-        color: "transparent"
-        border.width: tileHover.hovered ? 2 : 1
-        border.color: tileHover.hovered ? Theme.colors.accent : Theme.colors.border
+        title: tile.title
+        line: tile.channel
+        picture: tile.picture
+        hovered: tileHover.hovered
+        lineLeads: tile.channelLeads
+        onLineChosen: tile.channelChosen()
     }
 
     Rectangle {
@@ -89,66 +85,6 @@ Item {
             color: "#ffffff"
             font.pixelSize: 10
             font.weight: Font.DemiBold
-        }
-    }
-
-    // A wash under the words, so a bright picture cannot swallow them.
-    Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: tile.channel === "" ? 36 : 52
-        bottomLeftRadius: 8
-        bottomRightRadius: 8
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: "#00000000" }
-            GradientStop { position: 0.45; color: "#b0000000" }
-            GradientStop { position: 1.0; color: "#e6000000" }
-        }
-
-        Column {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 8
-            spacing: 1
-
-            Label {
-                textFormat: Text.PlainText
-                width: parent.width
-                text: tile.title
-                color: "#ffffff"
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-                maximumLineCount: 1
-            }
-
-            Label {
-                id: channelLabel
-                objectName: "videoTileChannel"
-                textFormat: Text.PlainText
-                width: parent.width
-                visible: tile.channel !== ""
-                text: tile.channel
-                color: tile.channelLeads && channelHover.hovered ? "#ffffff" : "#d0ffffff"
-                font.pixelSize: 11
-                font.underline: tile.channelLeads && channelHover.hovered
-                elide: Text.ElideRight
-                maximumLineCount: 1
-
-                // Only as wide as the words, so the rest of the line still
-                // plays the video.
-                MouseArea {
-                    enabled: tile.channelLeads
-                    width: Math.min(channelLabel.implicitWidth, channelLabel.width)
-                    height: parent.height
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: tile.channelChosen()
-
-                    HoverHandler { id: channelHover }
-                }
-            }
         }
     }
 }
