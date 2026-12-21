@@ -40,7 +40,10 @@ Item {
         anchors.fill: parent
         title: tile.title
         line: tile.subtitle
-        picture: tile.picture
+        // A wide tile takes a picture without its painted edges, so a cover
+        // between two bars or a film between two strips fills it like any other.
+        picture: tile.width > tile.height * 1.2 && tile.picture.startsWith("image://")
+                 ? tile.picture + "#cover" : tile.picture
         hovered: tileHover.hovered
         lineLeads: tile.subtitleLeads
         onLineChosen: tile.subtitleChosen()

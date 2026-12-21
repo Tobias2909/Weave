@@ -1217,7 +1217,7 @@ class Smoke:
         settle(0.3)
 
     def music(self, bridge, window) -> None:
-        """The music page: one row a section, the page behind it, and a
+        """The music page: two rows a section, the page behind it, and a
         picture everywhere a track is drawn."""
         step("the music page")
         bridge.showMusic()
@@ -1226,14 +1226,14 @@ class Smoke:
         total = len(shelves[0]["items"]) if shelves else 0
         self.check("the music page has its sections", total > 0, f"{total} entries")
 
-        # One row from edge to edge, and the button that opens the rest.
+        # Two rows from edge to edge, and the button that opens the rest.
         shelves_area = find(window, "shelfArea")
         tiles = visible_children(item_named(shelves_area, "shelfRow0"))
         more = item_named(shelves_area, "seeAll0")
         row = item_named(shelves_area, "shelfRow0")
         edge = max(read(tile, "x") + read(tile, "width") for tile in tiles)
-        self.check("a section is cut to one row", 0 < len(tiles) < total
-                   and len({read(tile, "y") for tile in tiles}) == 1,
+        self.check("a section is cut to two rows", 0 < len(tiles) < total
+                   and len({read(tile, "y") for tile in tiles}) == 2,
                    f"{len(tiles)} tiles of {total}")
         self.check("which fills the page from edge to edge, in the shape of a video",
                    0 <= read(row, "width") - edge < len(tiles)

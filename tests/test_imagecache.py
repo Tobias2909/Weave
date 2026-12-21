@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, QSize
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
 from weave import imagecache
 
@@ -362,6 +362,90 @@ class DecodedAsBigAsItIsDrawn(unittest.TestCase):
 
     def test_a_sliver_does_not_vanish(self):
         self.assertEqual(self.read(QSize(1, 1), 1200, 4), (300, 1))
+
+
+class APictureWithPaintedEdges(unittest.TestCase):
+    """The wide picture YouTube makes of a record, which left a small cover in
+    the middle of a wide tile, and a film between its two black strips."""
+
+    BAR = QColor(62, 60, 30)
+
+    def picture(self, width=1280, height=720, sides=None, start=None):
+        """A square of many colours on a plain ground, `start` in from where a
+        cover would begin."""
+        tall = min(height, width * 9 // 16)
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(QColor("black"))
+        painter = QPainter(image)
+        painter.fillRect(0, (height - tall) // 2, width, tall, sides or self.BAR)
+        inset = start or 0
+        edge = tall - 2 * inset
+        left, top = (width - tall) // 2 + inset, (height - tall) // 2 + inset
+        for step in range(4):
+            painter.fillRect(left + step * edge // 4, top, edge // 4 + 1, edge,
+                             QColor(200, 60 * step, 230 - 50 * step))
+        painter.end()
+        return image
+
+    def read(self, image, wanted=QSize(320, 192), cover=True):
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.ReadWrite)
+        image.save(buffer, "PNG")
+        buffer.seek(0)
+        made = imagecache._read(QImageReader(buffer), wanted, cover)
+        return made.width(), made.height()
+
+    def test_the_cover_alone_comes_out_big_enough_for_the_box(self):
+        self.assertEqual(self.read(self.picture()), (320, 320))
+
+    def test_and_out_of_the_size_with_bands_above_and_below(self):
+        self.assertEqual(self.read(self.picture(480, 360), QSize(192, 128)), (192, 192))
+
+    def test_black_sides_are_painted_ones_too(self):
+        self.assertEqual(self.read(self.picture(sides=QColor("black"))), (320, 320))
+
+    def test_a_drawing_on_a_plain_ground_is_left_whole(self):
+        # Its sides are as plain, but nothing begins where a cover would.
+        self.assertEqual(self.read(self.picture(start=90)), (341, 192))
+
+    def test_so_is_any_other_picture(self):
+        image = self.picture()
+        painter = QPainter(image)
+        painter.fillRect(60, 300, 200, 200, QColor("white"))
+        painter.end()
+        self.assertEqual(self.read(image), (341, 192))
+        square = QImage(544, 544, QImage.Format.Format_RGB32)
+        square.fill(self.BAR)
+        self.assertEqual(self.read(square), (320, 320))
+
+    def film(self, above, below, ground=QColor(180, 140, 170)):
+        image = QImage(1280, 720, QImage.Format.Format_RGB32)
+        image.fill(QColor("black"))
+        painter = QPainter(image)
+        painter.fillRect(0, above, 1280, 720 - above - below, ground)
+        painter.fillRect(500, above, 200, 720 - above - below, QColor("white"))
+        painter.end()
+        return image
+
+    def test_a_film_loses_the_black_strips_above_and_below_it(self):
+        width, height = self.read(self.film(92, 92))
+        self.assertEqual(height, 192)
+        self.assertGreater(width / height, 2.3)
+
+    def test_a_dark_picture_is_not_a_film(self):
+        # Black on one side only, black nearly all over, and black altogether.
+        for above, below in ((92, 0), (92, 40), (250, 250), (360, 360)):
+            self.assertEqual(self.read(self.film(above, below)), (341, 192), (above, below))
+
+    def test_only_where_it_was_asked_for(self):
+        self.assertEqual(self.read(self.picture(), cover=False), (341, 192))
+
+    def test_the_mark_is_not_part_of_the_address(self):
+        plain = imagecache._Response("https://i.ytimg.com/vi/x/hq720.jpg", Path("/nowhere"), 60)
+        marked = imagecache._Response("https://i.ytimg.com/vi/x/hq720.jpg#cover",
+                                      Path("/nowhere"), 60)
+        self.assertEqual((marked._url, marked._path), (plain._url, plain._path))
+        self.assertEqual((marked._cover, plain._cover), (True, False))
 
 
 # In a process of its own, since pictures need a whole application and the first

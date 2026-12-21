@@ -34,8 +34,8 @@ import time
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import (QBuffer, QIODevice, QMetaObject, QObject, QRunnable, QSize, Qt,
-                            QThreadPool, Signal)
+from PySide6.QtCore import (QBuffer, QIODevice, QMetaObject, QObject, QRect,
+                            QRunnable, QSize, Qt, QThreadPool, Signal)
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQuick import QQuickAsyncImageProvider, QQuickImageResponse, QQuickTextureFactory
 
@@ -151,7 +151,84 @@ def ceiling_label(megabytes: int) -> str:
     return f"{megabytes} MB"
 
 
-def _read(reader: QImageReader, wanted: QSize | None = None) -> QImage:
+# YouTube has no wide picture of a song it only knows as a record, so it makes
+# one: the square cover in the middle and a plain colour painted either side of
+# it. Drawn in a wide tile that is a small cover between two bars, and a film
+# keeps its black strips above and below. A tile that wants neither says so
+# with this behind the address.
+COVER_MARK = "#cover"
+# How far a painted bar strays from its own colour, and how far the cover has
+# to be from it where the two meet. MEASURED on 118 pictures of a real music
+# page: 23 had bars, none straying by more than a few steps, and the plainest
+# side of any other picture strayed five times as far. A drawing on a plain
+# ground has sides as even, but nothing begins where a cover would.
+BAR_STRAYS = 14
+COVER_BEGINS = 24
+# A film's own black strips above and below, as a share of the picture. The
+# widest films leave an eighth at either end; a scene that is dark further in
+# than this is a dark scene.
+STRIP_AT_MOST = 0.2
+STRIP_AT_LEAST = 0.02
+STRIP_BLACK = 20
+
+
+def _apart(one, other) -> int:
+    return max(abs(one.red() - other.red()), abs(one.green() - other.green()),
+               abs(one.blue() - other.blue()))
+
+
+def _cover_in(image: QImage) -> QRect | None:
+    """What there is to see in a picture with painted edges: the square cover
+    between two bars, or a film between two black strips. None for any other
+    picture."""
+    wide, high = image.width(), image.height()
+    if wide < high * 1.3:
+        return None
+    # The four by three size carries the same frame between two black bands.
+    tall = min(high, round(wide * 9 / 16))
+    top = (high - tall) // 2
+    return _between_bars(image, top, tall) or _between_strips(image, top, tall)
+
+
+def _between_strips(image: QImage, top: int, tall: int) -> QRect | None:
+    wide = image.width()
+    across = [round(wide * (step + 0.5) / 24) for step in range(24)]
+
+    def strip(row: int, down: int) -> int:
+        """How many rows from here on have nothing in them."""
+        for seen in range(round(tall * STRIP_AT_MOST) + 1):
+            if any(max(image.pixelColor(x, row + down * seen).getRgb()[:3]) > STRIP_BLACK
+                   for x in across):
+                return seen
+        return tall
+
+    above, below = strip(top, 1), strip(top + tall - 1, -1)
+    if (min(above, below) < tall * STRIP_AT_LEAST or max(above, below) > tall * STRIP_AT_MOST
+            or abs(above - below) > max(2, tall * STRIP_AT_LEAST)):
+        return None
+    # A row more, since the edge of a strip is blurred into the film.
+    cut = max(above, below) + 1
+    return QRect(0, top + cut, wide, tall - 2 * cut)
+
+
+def _between_bars(image: QImage, top: int, tall: int) -> QRect | None:
+    wide = image.width()
+    side = (wide - tall) // 2
+    rows = [top + round(tall * (step + 0.5) / 16) for step in range(1, 15)]
+    bar = image.pixelColor(side // 2, rows[0])
+    for share in (0.1, 0.35, 0.6, 0.85):
+        for x in (round(side * share), wide - 1 - round(side * share)):
+            if any(_apart(image.pixelColor(x, y), bar) > BAR_STRAYS for y in rows):
+                return None
+    inside = max(2, round(tall * 0.03))
+    for x in (side + inside, wide - 1 - side - inside):
+        begins = sum(_apart(image.pixelColor(x, y), bar) > COVER_BEGINS for y in rows)
+        if begins * 2 >= len(rows):
+            return QRect(side, top, tall, tall)
+    return None
+
+
+def _read(reader: QImageReader, wanted: QSize | None = None, cover: bool = False) -> QImage:
     """Decode, shrinking anything bigger than Weave has any use for.
 
     `wanted` is the box the picture is drawn in, when it was said. A cover is
@@ -159,17 +236,34 @@ def _read(reader: QImageReader, wanted: QSize | None = None) -> QImage:
     twice over, once here and once on the graphics card, for a picture the
     size of a stamp. So it comes out just big enough to cover the box, in its
     own shape, and never bigger than it is.
+
+    `cover` asks for a picture without its painted edges. Those are only seen
+    once it is decoded, so a wide one is decoded big enough for its middle to
+    cover the box, and made smaller again where that was more than it needed.
     """
     size = reader.size()
+    boxed = wanted is not None and wanted.width() > 0 and wanted.height() > 0
+    share = 1.0
     if size.isValid() and not size.isEmpty():
         share = min(1.0, MAX_EDGE / max(size.width(), size.height()))
-        if wanted is not None and wanted.width() > 0 and wanted.height() > 0:
-            share = min(share, max(wanted.width() / size.width(),
-                                   wanted.height() / size.height()))
+        if boxed:
+            across, down = size.width(), size.height()
+            if cover and across >= down * 1.3:
+                across = down = min(down, across * 9 / 16)
+            share = min(share, max(wanted.width() / across, wanted.height() / down))
         if share < 1.0:
             reader.setScaledSize(QSize(max(1, round(size.width() * share)),
                                        max(1, round(size.height() * share))))
-    return reader.read()
+    image = reader.read()
+    if not cover or image.isNull():
+        return image
+    found = _cover_in(image)
+    if found is not None:
+        image = image.copy(found)
+    if boxed and image.width() > wanted.width() and image.height() > wanted.height():
+        image = image.scaled(wanted, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                             Qt.TransformationMode.SmoothTransformation)
+    return image
 
 
 # Pictures are fetched on a pool of threads, and a bad minute on the network
@@ -353,7 +447,8 @@ class _Response(QQuickImageResponse, QRunnable):
                  reporter: Reporter | None = None, wanted: QSize | None = None) -> None:
         QQuickImageResponse.__init__(self)
         QRunnable.__init__(self)
-        url, self._slot = _unmarked(url)
+        self._cover = url.endswith(COVER_MARK)
+        url, self._slot = _unmarked(url.removesuffix(COVER_MARK))
         self._url = url
         self._directory = directory
         self._path = path_for(directory, url)
@@ -454,7 +549,7 @@ class _Response(QQuickImageResponse, QRunnable):
     def _load_from_disk(self, any_age: bool = False) -> bool:
         if not any_age and not self._fresh():
             return False
-        image = _read(QImageReader(str(self._path)), self._wanted)
+        image = _read(QImageReader(str(self._path)), self._wanted, self._cover)
         if image.isNull():
             return False
         self._image = image
@@ -496,7 +591,7 @@ class _Response(QQuickImageResponse, QRunnable):
             # a length read out of freed memory. setData copies.
             buffer.setData(payload)
             buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-            image = _read(QImageReader(buffer), self._wanted)
+            image = _read(QImageReader(buffer), self._wanted, self._cover)
             if image.isNull():
                 reason = "unreadable"
                 break

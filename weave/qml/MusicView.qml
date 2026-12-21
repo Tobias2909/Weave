@@ -596,11 +596,11 @@ Item {
                         // without colliding with its own index.
                         readonly property int shelfIndex: index
                         readonly property bool saved: modelData.kind === "saved"
-                        // One row and no more, so a section stays something
+                        // Two rows and no more, so a section stays something
                         // glanced at rather than a page in its own right. What
                         // does not fit is behind See all, beside the heading.
                         readonly property int total: modelData.items.length
-                        readonly property int shown: Math.min(total, view.perRow)
+                        readonly property int shown: Math.min(total, 2 * view.perRow)
                         readonly property bool overflowing: total > shown
                         Layout.fillWidth: true
                         spacing: 8
