@@ -59,6 +59,7 @@ class TheOrderOfTheSidebar(unittest.TestCase):
         bridge = make(self)
         bridge._video = Video()
         bridge._get_videos_in_weave = lambda: in_weave
+        bridge._groups_read = None
         bridge.opened = []
         bridge._set_view = lambda kind, _id=-1: bridge.opened.append(kind)
         return bridge

@@ -153,6 +153,7 @@ class WalkingPastAViewWithNoGrid(unittest.TestCase):
         bridge._history_music = False
         bridge._hide_watched = True
         bridge._web_results = []
+        bridge._groups_read = None
         for name in ("playlistSkippedChanged", "emptyHintChanged", "groupsChanged",
                      "boxesChanged", "countsChanged"):
             setattr(bridge, name, Quiet())

@@ -109,6 +109,8 @@ def make_bridge():
     bridge._channel_tab = "videos"
     bridge._view_kind, bridge._view_id = "all", -1
     bridge._view_channel, bridge._view_playlist = "", ""
+    # Where the wheel over the sidebar has got to, which opening a page ends.
+    bridge._walk_to = None
     bridge._search_text = ""
     bridge._search_scope = "stored"
     bridge._db = NoDatabase()

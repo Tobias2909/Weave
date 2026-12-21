@@ -4029,11 +4029,12 @@ class Smoke:
         reached = False
         for _ in range(40):
             bridge.stepSelection(1)
-            if read(bridge, "viewPlaylist") == tiles[0]["key"]:
+            if read(bridge, "sidebarPlaylist") == tiles[0]["key"]:
                 reached = True
                 break
-        settle(0.3)
-        self.check("the wheel reaches the kept ones at the foot of the sidebar", reached,
+        settle(0.4)
+        self.check("the wheel reaches the kept ones at the foot of the sidebar",
+                   reached and read(bridge, "viewPlaylist") == tiles[0]["key"],
                    f"{read(bridge, 'viewKind')} {read(bridge, 'viewPlaylist')}")
 
         heading = find(window, "keptHeading")
@@ -4554,6 +4555,26 @@ class Smoke:
         self.check("and goes on into the lists below",
                    read(bridge, "viewKind") == "box" and read(bridge, "viewId") == box_id,
                    f"{read(bridge, 'viewKind')} {read(bridge, 'viewId')}")
+
+        # Turned quickly, only the mark goes along. Opening every page on the
+        # way is what put the window seconds behind the wheel.
+        bridge.selectGroup(-1)
+        settle(0.3)
+        opened = []
+
+        def note_opened():
+            opened.append(str(read(bridge, "viewKind")))
+
+        bridge.viewArrived.connect(note_opened)
+        for _ in rows[1:]:
+            bridge.stepSelection(1)
+        marked = [str(read(row, "label")) for row in rows if read(row, "selected")]
+        still = read(bridge, "viewKind")
+        settle(0.4)
+        bridge.viewArrived.disconnect(note_opened)
+        self.check("a wheel turned quickly moves the mark and opens only where it rests",
+                   marked == names[-1:] and still == "all" and opened == ["music"],
+                   f"marked {marked}, on {still}, opened {opened}")
 
         pressed = []
         for number, row in enumerate(rows, start=1):

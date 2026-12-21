@@ -151,6 +151,7 @@ class WhatTheWindowDoes(unittest.TestCase):
         bridge._hide_watched = False
         bridge._history_music = False
         bridge._web_results = []
+        bridge._groups_read = None
         self.asked = []
         bridge._model = type("Model", (), {
             "reload": lambda _s, **kw: self.asked.append(kw),

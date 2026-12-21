@@ -124,6 +124,11 @@ PLAYLIST_TRUST_S = 6 * 3600
 CHANNEL_MUSIC_TRUST_S = 6 * 3600
 # Shorter, because a history changes every time something is played.
 HISTORY_TRUST_S = 30 * 60
+# How long the wheel has to rest on a row of the sidebar before its page is
+# opened. MEASURED, a page takes 20 to 70 ms to open, and a wheel turned
+# quickly passes a row every 20 to 50, so opening each one on the way put the
+# window seconds behind the hand.
+WALK_REST_MS = 80
 # How long a set of search results is worth showing before asking again, and
 # how long the words are kept at all. Searching for the same thing twice is
 # something a person does all the time, and it used to cost a request every
@@ -336,6 +341,9 @@ class Bridge(QObject):
     importChanged = Signal()
     boxesChanged = Signal()
     viewChanged = Signal()
+    # Which row of the sidebar is marked, which is the page showing except
+    # while the wheel is on its way to another.
+    sidebarChanged = Signal()
     liveChanged = Signal()
     twitchChanged = Signal()
     detailChanged = Signal()
@@ -694,6 +702,18 @@ class Bridge(QObject):
         # to something typed in there was invisible.
         self._add_state = ""
         self._add_message = ""
+        # Where the wheel over the sidebar has got to, kind, id and playlist,
+        # until it rests and that page is opened.
+        self._walk_to: tuple[str, int, str] | None = None
+        self._walk_timer = QTimer(self)
+        self._walk_timer.setSingleShot(True)
+        self._walk_timer.setInterval(WALK_REST_MS)
+        self._walk_timer.timeout.connect(self._open_walked_to)
+        self.viewChanged.connect(self.sidebarChanged)
+        # The groups with their counts, until something about them changes.
+        # Connected before the window is, so nothing is handed the old ones.
+        self._groups_read: list | None = None
+        self.groupsChanged.connect(self._forget_groups)
         self._starting_timer = QTimer(self)
         self._starting_timer.setSingleShot(True)
         self._starting_timer.timeout.connect(lambda: self._set_starting(""))
@@ -832,14 +852,29 @@ class Bridge(QObject):
     def _get_groups(self) -> list:
         """All first, under the name the window has for it, then the configured
         groups. One list, since a channel is put into any of them alike."""
-        # Counted over the channels in All rather than every channel
-        # followed. One kept for a group alone is followed, and is counted as
-        # such on the settings page, but it is not part of this row.
-        rows = [{"id": -1, "name": "Feed",
-                 "members": len(self._db.channels(in_all_only=True)),
-                 "unwatched": self._db.unwatched_total()}]
-        rows.extend(self._db.groups())
-        return rows
+        # Kept until they change. The window reads the list again for every
+        # row it takes out of it, 12 times for one page opened, and each time
+        # counted every video there is, 126 of the 180 ms that took, MEASURED.
+        if self._groups_read is None:
+            # Counted over the channels in All rather than every channel
+            # followed. One kept for a group alone is followed, and is counted
+            # as such on the settings page, but it is not part of this row.
+            self._groups_read = [{"id": -1, "name": "Feed",
+                                  "members": len(self._db.channels(in_all_only=True)),
+                                  "unwatched": self._db.unwatched_total()},
+                                 *self._db.groups()]
+        return self._groups_read
+
+    def _forget_groups(self) -> None:
+        self._groups_read = None
+
+    def _count_groups_again(self) -> None:
+        """Say so when a count or a name among the groups is another one now,
+        and nothing otherwise, since every row and every menu entry of them is
+        made again for it."""
+        before, self._groups_read = self._groups_read, None
+        if self._get_groups() != before:
+            self.groupsChanged.emit()
 
     def _get_boxes(self) -> list:
         return self._db.boxes()
@@ -1834,7 +1869,7 @@ class Bridge(QObject):
             # emptied and refilled it once per row, throwing away rows the
             # grid was still building each time.
             self.emptyHintChanged.emit()
-            self.groupsChanged.emit()
+            self._count_groups_again()
             self.boxesChanged.emit()
             return
         if self._view_kind == SEARCH and self._search_scope == "youtube":
@@ -1901,7 +1936,7 @@ class Bridge(QObject):
             in_place=in_place,
         )
         self.emptyHintChanged.emit()
-        self.groupsChanged.emit()
+        self._count_groups_again()
         self.boxesChanged.emit()
 
     def _set_starting(self, key: str, clear_after_s: float = 30.0) -> None:
@@ -1954,6 +1989,8 @@ class Bridge(QObject):
 
     def _set_view(self, kind: str, view_id: int = -1, channel_key: str = "",
                   playlist_id: str = "", music=KEEP_MUSIC) -> None:
+        # Wherever the wheel was on its way to, this is where it goes.
+        walking, self._walk_to = self._walk_to is not None, None
         # Only music has a place inside it. A route in that names no list
         # means wherever music was left, so reaching it from the sidebar shows
         # the list that was open rather than throwing it away.
@@ -1965,6 +2002,8 @@ class Bridge(QObject):
         if (kind, view_id, channel_key, playlist_id, music) == (
                 self._view_kind, self._view_id, self._view_channel,
                 self._view_playlist, showing):
+            if walking:
+                self.sidebarChanged.emit()
             return
         left_search = self._view_kind == SEARCH and kind != SEARCH
         self._view_kind = kind
@@ -2190,7 +2229,7 @@ class Bridge(QObject):
         sidebar.
         """
         entries: list[tuple[str, int]] = [(kind, -1) for kind in self._places()]
-        entries.extend((GROUP, int(row["id"])) for row in self._db.groups())
+        entries.extend((GROUP, int(row["id"])) for row in self._get_groups() if row["id"] >= 0)
         entries.extend((BOX, int(row["id"])) for row in self._db.boxes())
         entries.extend((PLAYLIST, index) for index, _ in enumerate(self._sidebar_playlists()))
         # Last, because these two are drawn at the foot of the panel rather
@@ -2203,31 +2242,57 @@ class Bridge(QObject):
     def stepSelection(self, delta: int) -> None:
         """Move up or down the sidebar. From a channel page this lands on All
         going one way and on the last entry going the other, since a channel
-        page has no place in the list."""
+        page has no place in the list.
+
+        Only the mark moves. The page is opened once the wheel rests, so the
+        ones passed on the way are neither built nor asked for, and do not
+        stand between here and there when walking back."""
         entries = self._selectable()
         if not entries:
             return
-        if self._view_kind == PLAYLIST:
-            found = [row["ext_id"] for row in self._sidebar_playlists()]
-            position = found.index(self._view_playlist) if self._view_playlist in found else 0
+        playlists = [row["ext_id"] for row in self._sidebar_playlists()]
+        kind, view_id, playlist_id = self._walk_to or (
+            self._view_kind, self._view_id, self._view_playlist)
+        if kind == PLAYLIST:
+            # The walk carries a position rather than an id, since the ids are
+            # long strings and the walk is about order.
+            position = playlists.index(playlist_id) if playlist_id in playlists else 0
             current = (PLAYLIST, position)
         else:
-            current = (self._view_kind, self._view_id)
+            current = (kind, view_id)
         try:
             index = entries.index(current)
         except ValueError:
             index = 0 if delta > 0 else len(entries) - 1
         else:
             index = max(0, min(len(entries) - 1, index + (1 if delta > 0 else -1)))
+        if entries[index] == current:
+            # At an end of the list, where a wheel still turning must not put
+            # off opening what it has reached.
+            return
         kind, view_id = entries[index]
         if kind == PLAYLIST:
-            # The walk carries a position rather than an id, since the ids are
-            # long strings and the walk is about order.
-            found = self._sidebar_playlists()
-            if 0 <= view_id < len(found):
-                self._set_view(PLAYLIST, -1, "", found[view_id]["ext_id"])
-            return
-        self._set_view(kind, view_id)
+            self._walk_to = (PLAYLIST, -1, playlists[view_id])
+        else:
+            self._walk_to = (kind, view_id, "")
+        self._walk_timer.start()
+        self.sidebarChanged.emit()
+
+    def _open_walked_to(self) -> None:
+        # None when something else was opened since the wheel last turned.
+        if self._walk_to is not None:
+            kind, view_id, playlist_id = self._walk_to
+            self._set_view(kind, view_id, "", playlist_id)
+
+    sidebarKind = Property(
+        str, lambda self: self._walk_to[0] if self._walk_to else self._view_kind,
+        notify=sidebarChanged)
+    sidebarId = Property(
+        int, lambda self: self._walk_to[1] if self._walk_to else self._view_id,
+        notify=sidebarChanged)
+    sidebarPlaylist = Property(
+        str, lambda self: self._walk_to[2] if self._walk_to else self._view_playlist,
+        notify=sidebarChanged)
 
     @Slot(str)
     def search(self, text: str) -> None:

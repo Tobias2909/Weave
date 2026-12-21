@@ -933,7 +933,8 @@ ApplicationWindow {
         // A wheel over the sidebar moves the selection rather than scrolling
         // the list, which is what makes stepping through the boxes and back to
         // All a single gesture. Small touchpad deltas are accumulated so one
-        // flick does not jump several entries.
+        // flick does not jump several entries. The mark goes with the wheel
+        // and the page follows once it rests, see `Bridge.stepSelection`.
         WheelHandler {
             property real carried: 0
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1037,7 +1038,7 @@ ApplicationWindow {
                 // banner, since waiting is the whole of what can be done
                 // about it.
                 marked: App.feedTrouble
-                selected: App.viewKind === "debug"
+                selected: App.sidebarKind === "debug"
                 onActivated: App.showDebug()
             }
 
@@ -1046,7 +1047,7 @@ ApplicationWindow {
                 width: sidebarFoot.width
                 label: "Settings"
                 count: 0
-                selected: App.viewKind === "settings"
+                selected: App.sidebarKind === "settings"
                 onActivated: App.showSettings()
             }
         }
@@ -1072,7 +1073,7 @@ ApplicationWindow {
                 label: App.groups.length > 0 ? App.groups[0].name : ""
                 count: App.groups.length > 0 ? App.groups[0].unwatched : 0
                 hint: root.keyOf("all")
-                selected: App.viewKind === "all"
+                selected: App.sidebarKind === "all"
                 onActivated: App.selectGroup(-1)
                 // Not a group anyone made, so all its menu has is who is in it.
                 onContextRequested: {
@@ -1088,7 +1089,7 @@ ApplicationWindow {
                 icon: "recommended"
                 label: "Recommended"
                 hint: root.keyOf("recommended")
-                selected: App.viewKind === "recommended"
+                selected: App.sidebarKind === "recommended"
                 onActivated: App.showRecommended()
             }
 
@@ -1102,7 +1103,7 @@ ApplicationWindow {
                 icon: "companion"
                 label: "Companion"
                 hint: root.keyOf("companion")
-                selected: App.viewKind === "companion"
+                selected: App.sidebarKind === "companion"
                 onActivated: App.showCompanion()
             }
 
@@ -1112,7 +1113,7 @@ ApplicationWindow {
                 icon: "history"
                 label: "History"
                 hint: root.keyOf("history")
-                selected: App.viewKind === "history"
+                selected: App.sidebarKind === "history"
                 onActivated: App.showHistory()
             }
 
@@ -1122,7 +1123,7 @@ ApplicationWindow {
                 icon: "music"
                 label: "Music"
                 hint: root.keyOf("music")
-                selected: App.viewKind === "music" || App.viewKind === "musicSettings"
+                selected: App.sidebarKind === "music" || App.sidebarKind === "musicSettings"
                 // Its settings, the same dots the playlists heading has.
                 actionText: "\u22ef"
                 onActivated: App.showMusic()
@@ -1139,7 +1140,7 @@ ApplicationWindow {
                 icon: "watching"
                 label: "Now watching"
                 hint: root.keyOf("watching")
-                selected: App.viewKind === "watching"
+                selected: App.sidebarKind === "watching"
                 onActivated: App.showWatching()
             }
 
@@ -1189,7 +1190,7 @@ ApplicationWindow {
                         width: sidebarColumn.width
                         label: modelData.name
                         count: modelData.unwatched
-                        selected: App.viewKind === "group" && App.viewId === modelData.id
+                        selected: App.sidebarKind === "group" && App.sidebarId === modelData.id
                         onActivated: App.selectGroup(modelData.id)
                         onRevealRequested: root.revealRow(this)
                         onContextRequested: {
@@ -1226,7 +1227,7 @@ ApplicationWindow {
                         width: sidebarColumn.width
                         label: modelData.name
                         count: modelData.items
-                        selected: App.viewKind === "box" && App.viewId === modelData.id
+                        selected: App.sidebarKind === "box" && App.sidebarId === modelData.id
                         onActivated: App.selectBox(modelData.id)
                         onRevealRequested: root.revealRow(this)
                         onContextRequested: {
@@ -1267,7 +1268,7 @@ ApplicationWindow {
                         width: sidebarColumn.width
                         label: modelData.title
                         count: modelData.items
-                        selected: App.viewKind === "playlist" && App.viewPlaylist === modelData.ext_id
+                        selected: App.sidebarKind === "playlist" && App.sidebarPlaylist === modelData.ext_id
                         onActivated: App.selectPlaylist(modelData.ext_id)
                         onRevealRequested: root.revealRow(this)
                         onContextRequested: {
@@ -1314,8 +1315,8 @@ ApplicationWindow {
                         width: sidebarColumn.width
                         label: modelData.title
                         count: modelData.items
-                        selected: App.viewKind === "playlist"
-                                  && App.viewPlaylist === modelData.ext_id
+                        selected: App.sidebarKind === "playlist"
+                                  && App.sidebarPlaylist === modelData.ext_id
                         onActivated: App.selectPlaylist(modelData.ext_id)
                         onRevealRequested: root.revealRow(this)
                         onContextRequested: {
