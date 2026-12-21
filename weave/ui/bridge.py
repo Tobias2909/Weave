@@ -345,6 +345,8 @@ class Bridge(QObject):
     panelWidthChanged = Signal()
     nowChanged = Signal()
     videosInChanged = Signal()
+    # The pages at the top of the sidebar are not the ones they were.
+    placesChanged = Signal()
     # The video playing in the window changed, or what is known about it grew.
     watchChanged = Signal()
     # What the tabs of its page show: the comments, and what is being read.
@@ -828,12 +830,12 @@ class Bridge(QObject):
         return any(p.startswith(self.QUIET) for p in self._problems)
 
     def _get_groups(self) -> list:
-        """All first, then the configured groups. Shipped as one list so QML
-        has no special case for the All row."""
+        """All first, under the name the window has for it, then the configured
+        groups. One list, since a channel is put into any of them alike."""
         # Counted over the channels in All rather than every channel
         # followed. One kept for a group alone is followed, and is counted as
         # such on the settings page, but it is not part of this row.
-        rows = [{"id": -1, "name": "All",
+        rows = [{"id": -1, "name": "Feed",
                  "members": len(self._db.channels(in_all_only=True)),
                  "unwatched": self._db.unwatched_total()}]
         rows.extend(self._db.groups())
@@ -2155,6 +2157,29 @@ class Bridge(QObject):
         """
         return self._db.playlists() + self._db.playlists(origin="channel")
 
+    def _places(self) -> list[str]:
+        """The window's own pages, as the top of the sidebar draws them: the
+        companion only while videos go to mpv, and the way back to the video
+        in the window while one is queued there. That one last, so no other
+        moves when it comes and goes."""
+        places = [ALL, RECOMMENDED]
+        if not self._get_videos_in_weave():
+            places.append(COMPANION)
+        places += [HISTORY, MUSIC]
+        if self._video is not None and self._video.hasQueue:
+            places.append(WATCHING)
+        return places
+
+    places = Property("QVariantList", _places, notify=placesChanged)
+
+    @Slot(int)
+    def openPlace(self, number: int) -> None:
+        """One of them by its place from the top, counted from one, which is
+        what Ctrl and a number ask for."""
+        places = self._places()
+        if 1 <= number <= len(places):
+            self._set_view(places[number - 1], -1)
+
     def _selectable(self) -> list[tuple[str, int]]:
         """Everything the sidebar offers, in the order it is drawn.
 
@@ -2164,19 +2189,9 @@ class Bridge(QObject):
         A channel page is not in here because it is not reachable from the
         sidebar.
         """
-        entries: list[tuple[str, int]] = [(ALL, -1)]
+        entries: list[tuple[str, int]] = [(kind, -1) for kind in self._places()]
         entries.extend((GROUP, int(row["id"])) for row in self._db.groups())
         entries.extend((BOX, int(row["id"])) for row in self._db.boxes())
-        # As the sidebar draws them: the way back to the video in the window
-        # while one is queued there, and the companion only while videos go
-        # to mpv.
-        if self._video is not None and self._video.hasQueue:
-            entries.append((WATCHING, -1))
-        entries.append((RECOMMENDED, -1))
-        if not self._get_videos_in_weave():
-            entries.append((COMPANION, -1))
-        entries.append((HISTORY, -1))
-        entries.append((MUSIC, -1))
         entries.extend((PLAYLIST, index) for index, _ in enumerate(self._sidebar_playlists()))
         # Last, because these two are drawn at the foot of the panel rather
         # than among the lists that are yours.
@@ -4738,6 +4753,7 @@ class Bridge(QObject):
     def attach_video(self, video) -> None:
         """Given after construction, like the music."""
         self._video = video
+        self.placesChanged.emit()
         video.started.connect(self._on_video_started)
         video.stopped.connect(self._on_video_stopped)
         video.watched.connect(self._on_video_watched)
@@ -4811,6 +4827,7 @@ class Bridge(QObject):
     def setVideosInWeave(self, wanted: bool) -> None:
         self._db.set_state(VIDEOS_IN_STATE, IN_WEAVE if wanted else IN_MPV)
         self.videosInChanged.emit()
+        self.placesChanged.emit()
 
     videosInWeave = Property(bool, _get_videos_in_weave, notify=videosInChanged)
 
@@ -5072,6 +5089,8 @@ class Bridge(QObject):
     def _on_video_queue_changed(self) -> None:
         # The tiles say which of them are queued.
         self.tilesQueuedChanged.emit()
+        # And the way back to what is queued has a row of its own.
+        self.placesChanged.emit()
 
     def _read_watch_tab(self) -> None:
         """Ask for what the open tab shows, while the page is open. Nothing is

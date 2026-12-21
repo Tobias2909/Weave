@@ -110,7 +110,7 @@ Popup {
 
         Label {
             textFormat: Text.PlainText
-            text: root.isAll ? "All"
+            text: root.isAll ? "Feed"
                              : (root.groupName === "" ? "Manage the group" : root.groupName)
             color: Theme.colors.text
             font.pixelSize: 14
@@ -122,10 +122,10 @@ Popup {
             width: parent.width
             text: root.isAll
                   ? "Every channel you follow is here. Taking one out keeps the channel and "
-                    + "its videos, they simply stop arriving in All, and an import cannot "
+                    + "its videos, they simply stop arriving in the feed, and an import cannot "
                     + "put it back. A channel that is in no group either is not asked after "
                     + "at all until it is added somewhere again."
-                  : "Channels added here are followed for this group only and stay out of All."
+                  : "Channels added here are followed for this group only and stay out of the feed."
             color: Theme.colors.textMuted
             font.pixelSize: 11
             wrapMode: Text.WordWrap
@@ -269,7 +269,7 @@ Popup {
                             // answers whether this channel shows anywhere
                             // else. In All itself it says nothing.
                             if (memberRow.modelData.inAll && !root.isAll)
-                                parts.push("also in All")
+                                parts.push("also in the feed")
                             if (parts.length === 0)
                                 parts.push(memberRow.modelData.platform === "twitch"
                                            ? "Twitch"

@@ -45,7 +45,7 @@ Popup {
             textFormat: Text.PlainText
             width: parent.width
             text: "A channel id, an @handle, a channel address or a twitch.tv link. "
-                  + "It goes into All, and its videos arrive with the next refresh."
+                  + "It goes into the feed, and its videos arrive with the next refresh."
             color: Theme.colors.textMuted
             font.pixelSize: 11
             wrapMode: Text.Wrap

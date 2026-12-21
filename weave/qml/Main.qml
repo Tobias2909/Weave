@@ -203,6 +203,12 @@ ApplicationWindow {
     // which one: {where, first, second}. Null for a box made empty.
     property var namingSong: null
 
+    // The key that opens one of the pages at the top of the sidebar.
+    function keyOf(kind) {
+        var at = App.places.indexOf(kind)
+        return at >= 0 ? "Ctrl+" + (at + 1) : ""
+    }
+
     // Keeps a newly selected sidebar row on screen once the list is longer
     // than the sidebar.
     function revealRow(item) {
@@ -1045,10 +1051,112 @@ ApplicationWindow {
             }
         }
 
+        // The window's own pages. Fixed at the top and out of the list's
+        // scrolling, so each is always in the one spot: between the boxes and
+        // the playlists they moved with every group and box made, and looked
+        // like every row around them. The order is `Bridge._places`, which is
+        // what the wheel and the keys go by.
+        Column {
+            id: sidebarPlaces
+            objectName: "sidebarPlaces"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 8
+            spacing: 2
+
+            SidebarRow {
+                objectName: "feedRow"
+                width: sidebarPlaces.width
+                icon: "feed"
+                label: App.groups.length > 0 ? App.groups[0].name : ""
+                count: App.groups.length > 0 ? App.groups[0].unwatched : 0
+                hint: root.keyOf("all")
+                selected: App.viewKind === "all"
+                onActivated: App.selectGroup(-1)
+                // Not a group anyone made, so all its menu has is who is in it.
+                onContextRequested: {
+                    groupMenu.groupId = -1
+                    groupMenu.groupName = label
+                    groupMenu.popup()
+                }
+            }
+
+            SidebarRow {
+                objectName: "recommendedRow"
+                width: sidebarPlaces.width
+                icon: "recommended"
+                label: "Recommended"
+                hint: root.keyOf("recommended")
+                selected: App.viewKind === "recommended"
+                onActivated: App.showRecommended()
+            }
+
+            // mpv's own queue beside YouTube's suggestions. With videos
+            // played in the window there is no mpv queue to show, and the
+            // video page carries the suggestions itself.
+            SidebarRow {
+                objectName: "companionRow"
+                width: sidebarPlaces.width
+                visible: !App.videosInWeave
+                icon: "companion"
+                label: "Companion"
+                hint: root.keyOf("companion")
+                selected: App.viewKind === "companion"
+                onActivated: App.showCompanion()
+            }
+
+            SidebarRow {
+                objectName: "historyRow"
+                width: sidebarPlaces.width
+                icon: "history"
+                label: "History"
+                hint: root.keyOf("history")
+                selected: App.viewKind === "history"
+                onActivated: App.showHistory()
+            }
+
+            SidebarRow {
+                objectName: "musicRow"
+                width: sidebarPlaces.width
+                icon: "music"
+                label: "Music"
+                hint: root.keyOf("music")
+                selected: App.viewKind === "music" || App.viewKind === "musicSettings"
+                // Its settings, the same dots the playlists heading has.
+                actionText: "\u22ef"
+                onActivated: App.showMusic()
+                onActionRequested: App.showMusicSettings()
+            }
+
+            // The way back to the video playing in the window, for as long as
+            // something is queued there. Last, so the others stay where they
+            // are when it comes and goes.
+            SidebarRow {
+                objectName: "watchingRow"
+                width: sidebarPlaces.width
+                visible: Video.hasQueue
+                icon: "watching"
+                label: "Now watching"
+                hint: root.keyOf("watching")
+                selected: App.viewKind === "watching"
+                onActivated: App.showWatching()
+            }
+
+            Item { width: 1; height: 4 }
+
+            Rectangle {
+                x: 14
+                width: parent.width - 28
+                height: 1
+                color: Theme.colors.border
+            }
+        }
+
         Flickable {
             id: sidebarFlick
             anchors.fill: parent
-            anchors.topMargin: 8
+            anchors.topMargin: sidebarPlaces.y + sidebarPlaces.height + 6
             anchors.bottomMargin: 8 + sidebarFoot.height
                                   + (updateLine.visible ? updateLine.height : 0)
             contentHeight: sidebarColumn.height
@@ -1067,25 +1175,23 @@ ApplicationWindow {
                     text: "Channels"
                     actionText: "+"
                     // Both of the things it could mean, since it sits above a
-                    // list of groups that begins with All. Following a channel
+                    // list of groups of channels. Following a channel
                     // was a box in the toolbar until it turned out to read as
                     // a second search box.
                     onAction: channelsMenu.popup(channelsHeading, 0, channelsHeading.height)
                 }
 
                 Repeater {
-                    model: App.groups
+                    // Without the first, which is the feed and has its row at
+                    // the top of the panel.
+                    model: App.groups.filter(group => group.id >= 0)
                     SidebarRow {
                         width: sidebarColumn.width
                         label: modelData.name
                         count: modelData.unwatched
-                        selected: modelData.id < 0 ? App.viewKind === "all"
-                                                   : (App.viewKind === "group"
-                                                      && App.viewId === modelData.id)
+                        selected: App.viewKind === "group" && App.viewId === modelData.id
                         onActivated: App.selectGroup(modelData.id)
                         onRevealRequested: root.revealRow(this)
-                        // All is not a group anyone made, so it cannot be
-                        // renamed, moved or deleted.
                         onContextRequested: {
                             groupMenu.groupId = modelData.id
                             groupMenu.groupName = modelData.name
@@ -1140,69 +1246,6 @@ ApplicationWindow {
                     color: Theme.colors.textMuted
                     font.pixelSize: 11
                     wrapMode: Text.Wrap
-                }
-
-                Item { width: 1; height: 10 }
-
-                SidebarHeading { objectName: "yoursHeading"; text: "Yours" }
-
-                // The way back to the video playing in the window, for as long
-                // as something is queued there.
-                SidebarRow {
-                    objectName: "watchingRow"
-                    width: sidebarColumn.width
-                    visible: Video.hasQueue
-                    label: "Now watching"
-                    count: 0
-                    selected: App.viewKind === "watching"
-                    onActivated: App.showWatching()
-                    onRevealRequested: root.revealRow(this)
-                }
-
-                SidebarRow {
-                    objectName: "recommendedRow"
-                    width: sidebarColumn.width
-                    label: "Recommended"
-                    count: 0
-                    selected: App.viewKind === "recommended"
-                    onActivated: App.showRecommended()
-                    onRevealRequested: root.revealRow(this)
-                }
-
-                // mpv's own queue beside YouTube's suggestions. With videos
-                // played in the window there is no mpv queue to show, and the
-                // video page carries the suggestions itself.
-                SidebarRow {
-                    objectName: "companionRow"
-                    width: sidebarColumn.width
-                    visible: !App.videosInWeave
-                    label: "Companion"
-                    count: 0
-                    selected: App.viewKind === "companion"
-                    onActivated: App.showCompanion()
-                    onRevealRequested: root.revealRow(this)
-                }
-
-                SidebarRow {
-                    width: sidebarColumn.width
-                    label: "History"
-                    count: 0
-                    selected: App.viewKind === "history"
-                    onActivated: App.showHistory()
-                    onRevealRequested: root.revealRow(this)
-                }
-
-                SidebarRow {
-                    objectName: "musicRow"
-                    width: sidebarColumn.width
-                    label: "Music"
-                    count: 0
-                    selected: App.viewKind === "music" || App.viewKind === "musicSettings"
-                    // Its settings, the same dots the playlists heading has.
-                    actionText: "\u22ef"
-                    onActivated: App.showMusic()
-                    onActionRequested: App.showMusicSettings()
-                    onRevealRequested: root.revealRow(this)
                 }
 
                 Item { width: 1; height: 10 }
@@ -1616,6 +1659,19 @@ ApplicationWindow {
         // Clear of the scroll bar of the view beside the panel.
         anchors.rightMargin: 30
         anchors.bottomMargin: 16
+    }
+
+    // Ctrl and a number for each of the pages at the top of the sidebar, in the
+    // order they are drawn. Not over a picture that fills the screen, where
+    // the panel they belong to is not there either.
+    Instantiator {
+        model: 6
+        delegate: Shortcut {
+            required property int index
+            sequence: "Ctrl+" + (index + 1)
+            enabled: !root.cinema
+            onActivated: App.openPlace(index + 1)
+        }
     }
 
     // The keys of a player, on the page a video plays on. Not while something
@@ -3254,7 +3310,7 @@ ApplicationWindow {
             onTriggered: { App.moveGroup(groupMenu.groupId, 1); groupMenu.dismiss() }
         }
         ThemedMenuItem {
-            text: groupMenu.isAll ? "Manage All" : "Manage the group"
+            text: groupMenu.isAll ? "Manage the feed" : "Manage the group"
             onTriggered: {
                 var id = groupMenu.groupId, name = groupMenu.groupName
                 groupMenu.dismiss()

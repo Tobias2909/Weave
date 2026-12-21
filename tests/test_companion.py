@@ -8,8 +8,8 @@ from PySide6.QtCore import QObject
 
 from weave.config import Config
 from weave.sources import watchnext
-from weave.ui.bridge import (COMPANION, COMPANION_CHIP_STATE, RECOMMENDED, WATCHING,
-                             WATCH_CHIP_STATE, Bridge)
+from weave.ui.bridge import (ALL, BOX, COMPANION, COMPANION_CHIP_STATE, HISTORY, MUSIC,
+                             RECOMMENDED, WATCHING, WATCH_CHIP_STATE, Bridge)
 
 from .support import scratch_db
 
@@ -50,15 +50,46 @@ class FakePlayer:
 
 
 class TheOrderOfTheSidebar(unittest.TestCase):
-    def test_the_wheel_passes_recommended_before_the_companion(self):
-        # The order the rows are drawn in, which the walk checks beside this.
+    """The order the rows are drawn in, which the walk checks beside this."""
+
+    def make(self, in_weave=False, queued=False):
+        class Video:
+            hasQueue = queued
+
         bridge = make(self)
-        bridge._get_videos_in_weave = lambda: False
-        kinds = [kind for kind, _ in Bridge._selectable(bridge)]
-        at = kinds.index(RECOMMENDED)
-        self.assertEqual(kinds[at:at + 2], [RECOMMENDED, COMPANION])
-        bridge._get_videos_in_weave = lambda: True
-        self.assertNotIn(COMPANION, [kind for kind, _ in Bridge._selectable(bridge)])
+        bridge._video = Video()
+        bridge._get_videos_in_weave = lambda: in_weave
+        bridge.opened = []
+        bridge._set_view = lambda kind, _id=-1: bridge.opened.append(kind)
+        return bridge
+
+    def test_the_windows_own_pages_come_first(self):
+        bridge = self.make()
+        box = bridge._db.create_box("Later")
+        entries = Bridge._selectable(bridge)
+        self.assertEqual([kind for kind, _ in entries[:5]],
+                         [ALL, RECOMMENDED, COMPANION, HISTORY, MUSIC])
+        self.assertEqual(entries[5], (BOX, box))
+
+    def test_the_companion_is_there_only_while_videos_go_to_mpv(self):
+        self.assertEqual(Bridge._places(self.make(in_weave=True)),
+                         [ALL, RECOMMENDED, HISTORY, MUSIC])
+
+    def test_now_watching_comes_last_so_nothing_else_moves(self):
+        for in_weave in (False, True):
+            without = Bridge._places(self.make(in_weave))
+            self.assertEqual(Bridge._places(self.make(in_weave, queued=True)),
+                             [*without, WATCHING])
+
+    def test_a_number_opens_the_page_at_that_place(self):
+        bridge = self.make()
+        for number in (1, 3, 5):
+            Bridge.openPlace(bridge, number)
+        self.assertEqual(bridge.opened, [ALL, COMPANION, MUSIC])
+        # Five pages, and no sixth while nothing plays in the window.
+        for number in (0, -1, 6):
+            Bridge.openPlace(bridge, number)
+        self.assertEqual(len(bridge.opened), 3)
 
 
 def make(test, alive=True):

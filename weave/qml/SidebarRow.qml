@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 
-// One selectable row in the sidebar, used for both groups and boxes.
+// One selectable row in the sidebar. A group, a box and a playlist are plain
+// ones; the window's own pages carry an icon, and stand taller and brighter so
+// they are found without reading.
 Rectangle {
     id: row
     property string label: ""
@@ -13,6 +15,13 @@ Rectangle {
     // A word on the right that does something of its own, the same as the
     // one on a section heading. Empty for none.
     property string actionText: ""
+    // Which drawing goes beside the name, for one of the window's own pages.
+    property string icon: ""
+    readonly property bool place: icon !== ""
+    // The key that opens it, shown where the count is while it is pointed at.
+    // Not in a bubble, which would lie over the page for as long as the wheel
+    // is turned over the panel.
+    property string hint: ""
 
     signal activated()
     signal actionRequested()
@@ -21,7 +30,7 @@ Rectangle {
 
     onSelectedChanged: if (selected) revealRequested()
 
-    height: 32
+    height: place ? 38 : 32
     color: selected ? Theme.colors.surfaceRaised
                     : (rowHover.hovered ? Theme.wash(Theme.colors.accent, 0.10)
                                         : "transparent")
@@ -53,14 +62,26 @@ Rectangle {
     Label {
         textFormat: Text.PlainText
         anchors.left: parent.left
-        anchors.leftMargin: 14
+        anchors.leftMargin: row.place ? 46 : 14
         anchors.right: countLabel.left
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
         text: row.label
         elide: Text.ElideRight
-        font.pixelSize: 13
-        color: row.selected || rowHover.hovered ? Theme.colors.text : Theme.colors.textMuted
+        font.pixelSize: row.place ? 14 : 13
+        font.weight: row.place ? Font.DemiBold : Font.Normal
+        color: row.place || row.selected || rowHover.hovered ? Theme.colors.text
+                                                             : Theme.colors.textMuted
+    }
+
+    Loader {
+        active: row.place
+        x: 14
+        anchors.verticalCenter: parent.verticalCenter
+        sourceComponent: PlaceIcon {
+            name: row.icon
+            colour: row.selected ? Theme.colors.accent : Theme.colors.text
+        }
     }
 
     Rectangle {
@@ -97,7 +118,8 @@ Rectangle {
                                                                         : parent.right)
         anchors.rightMargin: mark.visible || actionLabel.visible ? 8 : 12
         anchors.verticalCenter: parent.verticalCenter
-        text: row.count > 0 ? row.count : ""
+        text: rowHover.hovered && row.hint !== "" ? row.hint
+                                                  : (row.count > 0 ? row.count : "")
         font.pixelSize: 11
         color: Theme.colors.textMuted
     }

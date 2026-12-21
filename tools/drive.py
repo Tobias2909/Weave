@@ -2954,15 +2954,18 @@ class Smoke:
                    and not bool(read(corner, "visible")),
                    f"corner {read(corner, 'visible')}")
         # The wheel over the sidebar knows the way back to the video is there,
-        # and that the companion is not.
-        bridge.stepSelection(1)
-        settle(0.4)
-        below = read(bridge, "viewKind")
+        # last of the pages at the top, and that the companion is not.
         bridge.stepSelection(-1)
+        settle(0.4)
+        over = read(bridge, "viewKind")
+        bridge.stepSelection(1)
         settle(0.6)
         self.check("the wheel over the sidebar steps off Now watching and back onto it",
-                   below == "recommended" and read(bridge, "viewKind") == "watching",
-                   f"below it {below}, back {read(bridge, 'viewKind')}")
+                   over == "music" and read(bridge, "viewKind") == "watching",
+                   f"over it {over}, back {read(bridge, 'viewKind')}")
+        self.check("and its row says the key that opens it",
+                   str(read(find(window, "watchingRow"), "hint")) == "Ctrl+5",
+                   str(read(find(window, "watchingRow"), "hint")))
         bridge.stopWatching()
         settle(0.4)
         self.check("the cross stops it and the queue goes, and the corner with it",
@@ -4515,45 +4518,55 @@ class Smoke:
                    str(read(bridge, "updateVersion")))
 
     def sidebar_order(self, bridge, window, box_id) -> None:
-        """Where the sections sit, and that the wheel agrees with the eye.
+        """The window's own pages at the top, and that the wheel and the keys
+        agree with the eye.
 
-        The boxes are drawn above Yours, which is the order they belong in, and
-        the wheel walks positions rather than names, so the list behind it has
-        to be moved with the sidebar or the wheel steps past a section that is
-        plainly there.
+        Both go by a list rather than by what is drawn, so a row moved without
+        it leaves the wheel stepping past a page that is plainly there.
         """
-        boxes = find(window, "boxesHeading")
-        yours = find(window, "yoursHeading")
-        self.check("the sidebar has both headings",
-                   boxes is not None and yours is not None)
-        if boxes is None or yours is None:
-            return
-        self.check("the boxes are drawn above Yours",
-                   read(boxes, "y") < read(yours, "y"),
-                   f"boxes {read(boxes, 'y'):.0f}, yours {read(yours, 'y'):.0f}")
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtTest import QTest
 
-        # One step down from All, which is the first entry either way. The box
-        # made for this walk is the only one there is, so landing anywhere else
-        # means the wheel is walking the old order.
+        drawn = visible_children(find(window, "sidebarPlaces"))
+        rows = [row for row in drawn if read(row, "icon")]
+        names = [str(read(row, "label")) for row in rows]
+        self.check("the window's own pages are at the top of the sidebar, each with its icon",
+                   names == ["Feed", "Recommended", "Companion", "History", "Music"],
+                   ", ".join(names))
+        places = find(window, "sidebarPlaces")
+        listed = find(window, "sidebarColumn")
+        self.check("over the lists, which scroll under them",
+                   places.mapToScene(QPointF(0, read(places, "height"))).y()
+                   <= listed.parentItem().parentItem().mapToScene(QPointF(0, 0)).y() + 0.5)
+
         bridge.selectGroup(-1)
         settle(0.3)
+        walked = [read(rows[0], "label") if read(rows[0], "selected") else "?"]
+        for _ in rows[1:]:
+            bridge.stepSelection(1)
+            settle(0.2)
+            walked += [str(read(row, "label")) for row in rows if read(row, "selected")]
+        self.check("the wheel walks them in the order they are drawn", walked == names,
+                   ", ".join(walked))
+        # The box made for this walk is the only list there is.
         bridge.stepSelection(1)
         settle(0.3)
-        self.check("and the wheel reaches a box before Yours",
+        self.check("and goes on into the lists below",
                    read(bridge, "viewKind") == "box" and read(bridge, "viewId") == box_id,
                    f"{read(bridge, 'viewKind')} {read(bridge, 'viewId')}")
-        # Recommended is over the companion, on the page and under the wheel.
-        rows = [find(window, name) for name in ("recommendedRow", "companionRow")]
-        if None not in rows and bool(read(rows[1], "visible")):
-            bridge.showRecommended()
-            settle(0.3)
-            bridge.stepSelection(1)
-            settle(0.3)
-            self.check("Recommended is over Companion, and the wheel goes that way too",
-                       read(rows[0], "y") < read(rows[1], "y")
-                       and read(bridge, "viewKind") == "companion",
-                       f"at {read(rows[0], 'y'):.0f} and {read(rows[1], 'y'):.0f}, "
-                       f"then {read(bridge, 'viewKind')}")
+
+        pressed = []
+        for number, row in enumerate(rows, start=1):
+            QTest.keyClick(window, getattr(Qt.Key, f"Key_{number}"),
+                           Qt.KeyboardModifier.ControlModifier)
+            settle(0.2)
+            pressed += [str(read(one, "label")) for one in rows if read(one, "selected")]
+        self.check("Ctrl and a number opens each by its place from the top", pressed == names,
+                   ", ".join(pressed))
+        self.check("which each says when it is pointed at",
+                   [read(row, "hint") for row in rows]
+                   == [f"Ctrl+{number}" for number in range(1, len(rows) + 1)],
+                   ", ".join(str(read(row, "hint")) for row in rows))
         bridge.selectGroup(-1)
         settle(0.3)
 
@@ -4999,7 +5012,7 @@ class Smoke:
         settle(0.3)
         all_entries = [text.strip() for text, item in menu_entries(menu)
                        if read(item, "visible")]
-        self.check("All offers only what it can do", all_entries == ["Manage All"],
+        self.check("the feed offers only what it can do", all_entries == ["Manage the feed"],
                    ", ".join(all_entries))
         menu.close()
         settle(0.2)
