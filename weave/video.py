@@ -34,7 +34,7 @@ from . import net, trace
 from .audio import (FACT_SPEC, HOLD_SPEED, VIDEO_HEIGHT_STEPS, AddressCache, _why,
                     nothing_to_play, parse_chapters, parse_facts, reads_as_gone)
 from .budget import SPONSORBLOCK, Budget
-from .config import Config
+from .config import MOVING_ON, Config
 from .cookies import args as cookie_args
 from .cookies import twitch_token
 from .engine_libmpv import CURRENT, LibmpvEngine
@@ -570,6 +570,8 @@ class VideoPlayer(QObject):
     # it was stopped. The music comes back here.
     stopped = Signal()
     watched = Signal(str, float)
+    # key, seconds, length: where a video is, each time that is written down.
+    placeKept = Signal(str, float, float)
     failed = Signal(str)
     gone = Signal(str)
 
@@ -595,6 +597,9 @@ class VideoPlayer(QObject):
         self._finder: _Finder | None = None
         self._finders: list[_Finder] = []
         self._threshold = float(getattr(cfg, "watched_threshold", 0.85) or 0.85)
+        # What is enough of one once a later one is gone on to.
+        self._moving_on = min(float(getattr(cfg, "watched_moving_on", MOVING_ON) or MOVING_ON),
+                              self._threshold)
         self._counted = ""
         self._saved_at = 0.0
         self._screen_height = 0
@@ -973,7 +978,8 @@ class VideoPlayer(QObject):
     @Slot(int)
     def jumpTo(self, index: int) -> None:
         if 0 <= index < len(self._queue) and index != self._at:
-            self._keep_position()
+            if index < self._at or not self._finished_enough():
+                self._keep_position()
             self._at = index
             self.queueChanged.emit()
             self._start_current()
@@ -1026,7 +1032,8 @@ class VideoPlayer(QObject):
     @Slot()
     def next(self) -> None:
         if self._at + 1 < len(self._queue):
-            self._keep_position()
+            if not self._finished_enough():
+                self._keep_position()
             self._at += 1
             self.queueChanged.emit()
             self._start_current()
@@ -1303,6 +1310,22 @@ class VideoPlayer(QObject):
             self._counted = key
             self.watched.emit(key, round(progress, 3))
 
+    def _finished_enough(self) -> bool:
+        """Whether the one playing counts as watched now that a later one is
+        gone on to, which takes a little less of it than watching on does. It
+        is counted here, and has no place worth keeping."""
+        entry = self._current()
+        key = entry.get("key", "")
+        if (not key or entry.get("live") or self._dur <= 0
+                or self._pos / self._dur < self._moving_on):
+            return False
+        if self._counted != key:
+            self._counted = key
+            self.watched.emit(key, round(self._pos / self._dur, 3))
+        if self._db is not None:
+            self._db.forget_video_position(key)
+        return True
+
     def _keep_position(self) -> None:
         """Write down where the one playing is, unless that is nowhere worth
         coming back to."""
@@ -1317,6 +1340,7 @@ class VideoPlayer(QObject):
             self._db.forget_video_position(key)
         elif self._pos >= RESUME_FROM_S:
             self._db.set_video_position(key, self._pos, self._dur)
+            self.placeKept.emit(key, self._pos, self._dur)
 
     # ---- the controls ----------------------------------------------------
 

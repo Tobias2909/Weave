@@ -30,7 +30,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from .. import ids, paths, trace
-from ..config import Config
+from ..config import MOVING_ON, Config
 
 WRAPPER_NAME = "mpv-ff2mpv-single.sh"
 DEFAULT_SOCKET = "mpv-ff2mpv.sock"
@@ -107,7 +107,9 @@ class _IpcWatcher(QThread):
 
     Watched is decided here rather than by mpv, so the rule is Weave's own.
     Reaching the end always counts. Otherwise the highest playback position
-    seen, divided by the duration, has to reach the configured threshold.
+    seen, divided by the duration, has to reach the configured threshold. A
+    file gone on from to a later one of the playlist is let off a little
+    earlier, since what is skipped then is an ending.
 
     A live stream is never marked, and guarding that needs care. mpv reports a
     duration for one, but it is the window that can be seeked rather than the
@@ -154,10 +156,17 @@ class _IpcWatcher(QThread):
     # queue mode bound to F9 shows itself.
     loopChanged = Signal(bool)
 
-    def __init__(self, socket_path: Path, threshold: float, parent: QObject | None = None) -> None:
+    def __init__(self, socket_path: Path, threshold: float, parent: QObject | None = None,
+                 moving_on: float = MOVING_ON) -> None:
         super().__init__(parent)
         self._socket_path = socket_path
         self._threshold = threshold
+        # What is enough of a file once the next one is gone on to.
+        self._moving_on = min(moving_on, threshold)
+        # mpv's playlist as the numbers it gives its entries, in order, and the
+        # file just left until it is known what follows it.
+        self._playlist_ids: list = []
+        self._leaving: tuple[int, str, float] | None = None
         self._stop = threading.Event()
         # Set to end the wait between looks for a player early, when one has
         # just been handed something and is about to appear.
@@ -319,7 +328,10 @@ class _IpcWatcher(QThread):
             # music given way here is fading as the video comes in rather
             # than after the video has already covered it.
             self._starting("file-loaded")
+        elif event == "start-file":
+            self._on_next_file(message.get("playlist_entry_id"))
         elif event == "end-file":
+            self._leaving = self._as_left(message)
             self._flush(reached_end=message.get("reason") == "eof")
         elif event == "shutdown":
             # A clean exit says so. A killed one does not, which is what the
@@ -333,6 +345,9 @@ class _IpcWatcher(QThread):
         if name == "path":
             self._on_new_path(data)
         elif name == "playlist":
+            entries = data if isinstance(data, list) else []
+            self._playlist_ids = [entry.get("id") for entry in entries
+                                  if isinstance(entry, dict)]
             self.playlistChanged.emit(playlist_entries(data))
         elif name == "loop-playlist":
             self.loopChanged.emit(looping(data))
@@ -428,6 +443,28 @@ class _IpcWatcher(QThread):
         if self._key and progress is not None and progress >= self._threshold:
             self._report(progress)
 
+    def _as_left(self, message: dict) -> tuple[int, str, float] | None:
+        """The file being left before its end: its entry in the playlist, its
+        key and how far it had got. None where it cannot count as watched."""
+        if (message.get("reason") != "stop" or not self._key or not self._duration
+                or self._last_pos is None or self._is_live() or self._too_soon()):
+            return None
+        return (message.get("playlist_entry_id"), self._key,
+                min(1.0, self._last_pos / self._duration))
+
+    def _on_next_file(self, entry) -> None:
+        """Another file opens. Where it stands further down the playlist than
+        the one just left, that one was gone on from, and near its end is far
+        enough. Going back to an earlier one is not that, and neither is
+        something else altogether, which the playlist did not hold."""
+        left, self._leaving = self._leaving, None
+        order = self._playlist_ids
+        if left is None or left[0] not in order or entry not in order:
+            return
+        was, key, share = left
+        if order.index(entry) > order.index(was) and share >= self._moving_on:
+            self._report(share, key)
+
     def _say_left(self) -> None:
         """Hand on where the file was when it was left, once per file."""
         at, self._last_pos = self._last_pos, None
@@ -467,11 +504,12 @@ class _IpcWatcher(QThread):
         if progress is not None and progress >= self._threshold:
             self._report(progress)
 
-    def _report(self, progress: float) -> None:
-        if self._key in self._reported:
+    def _report(self, progress: float, key: str | None = None) -> None:
+        key = key or self._key
+        if key in self._reported:
             return
-        self._reported.add(self._key)
-        self.watched.emit(self._key, progress)
+        self._reported.add(key)
+        self.watched.emit(key, progress)
 
 
 def playlist_entries(data) -> list[dict]:
@@ -559,7 +597,8 @@ class Player(QObject):
         # waits on it, but a child nobody ever polls stays a zombie in the
         # process table once it does exit. Polled on the next handoff.
         self._children: list[subprocess.Popen] = []
-        self._watcher = _IpcWatcher(resolve_socket(cfg), cfg.watched_threshold, self)
+        self._watcher = _IpcWatcher(resolve_socket(cfg), cfg.watched_threshold, self,
+                                    moving_on=cfg.watched_moving_on)
         self._watcher.nowPlaying.connect(self.nowPlaying)
         self._watcher.moving.connect(self.moving)
         self._watcher.watched.connect(self.watched)

@@ -4,13 +4,21 @@ Both reach the window from mpv while a page is on screen, so the point here is
 that the card hears about it and not only the database.
 """
 
+import json
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
 import unittest
+import wave
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject
 
 from tests.support import scratch_db
 from weave.config import Config
+from weave.player.mpv import Player
 from weave.ui.bridge import SEARCH, Bridge
 from weave.ui.feed_model import FeedModel
 
@@ -91,6 +99,92 @@ class LeftPartway(unittest.TestCase):
         Bridge._on_left(self.bridge, KEY, 97.0, 100.0)
         self.assertIsNone(self.bridge._db.video_position(KEY))
         self.assertEqual(self.bar(), 0.0)
+
+
+@unittest.skipUnless(shutil.which("mpv"), "needs mpv")
+class SkippingThroughAPlaylistInARealPlayer(unittest.TestCase):
+    """Four videos one after another, each left at another point, the way a
+    playlist is gone through in an evening. mpv keeps no place of its own for
+    any but the one it is closed on."""
+
+    LONG = 100
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = Path(folder.name)
+        self.sock = home / "mpv.sock"
+        sound = home / "sound.wav"
+        with wave.open(str(sound), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(1)
+            out.setframerate(8000)
+            out.writeframes(b"\x80" * 8000 * self.LONG)
+        # Every address opens the one file, and is still what mpv says it plays.
+        script = home / "stand_in.lua"
+        script.write_text('mp.add_hook("on_load", 5, function() '
+                          f'mp.set_property("stream-open-filename", "{sound}") end)\n')
+        self.urls = [f"https://www.youtube.com/watch?v={c * 11}" for c in "abcd"]
+        mpv = subprocess.Popen(
+            ["mpv", "--no-config", "--idle=yes", "--no-video", "--ao=null", "--ytdl=no",
+             "--no-terminal", f"--script={script}", f"--input-ipc-server={self.sock}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(mpv.wait, 5)
+        self.addCleanup(mpv.terminate)
+        self.player = Player(Config(raw={"player": {"ipc_socket": str(self.sock)}}))
+        self.watched, self.places = [], []
+        self.player.watched.connect(lambda key, share: self.watched.append(
+            (key[-1], round(share, 1))))
+        self.player.left.connect(lambda key, at, length: self.places.append(
+            (key[-1], round(at / length, 1))))
+        self.wait(self.sock.exists, "mpv's socket")
+
+    def wait(self, for_it, what):
+        deadline = time.monotonic() + 15
+        while not for_it():
+            self.assertLess(time.monotonic(), deadline, f"waited too long for {what}")
+            _app.processEvents()
+            time.sleep(0.02)
+
+    def say(self, *command):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(str(self.sock))
+            sock.sendall(json.dumps({"command": command, "request_id": 1}).encode() + b"\n")
+            buffer = b""
+            while True:
+                buffer += sock.recv(65536)
+                for line in buffer.split(b"\n"):
+                    if line.strip() and json.loads(line).get("request_id") == 1:
+                        return json.loads(line).get("data")
+
+    def at(self, letter, second):
+        """The video playing, moved to a second, and seen there by Weave."""
+        watcher = self.player._watcher
+        self.wait(lambda: str(watcher._key or "").endswith(letter)
+                  and watcher._first_pos is not None and watcher._duration, letter)
+        self.say("seek", second, "absolute+exact")
+        self.wait(lambda: (watcher._last_pos or 0) >= second, f"{letter} at {second}")
+
+    def test_each_is_kept_or_counted_by_how_far_it_got(self):
+        self.player.start()
+        self.addCleanup(self.player.stop)
+        self.say("loadfile", self.urls[0], "replace")
+        for url in self.urls[1:]:
+            self.say("loadfile", url, "append")
+        self.at("a", 50)
+        self.say("playlist-next")
+        self.at("b", 78)
+        self.say("playlist-next")
+        self.at("c", 78)
+        self.say("playlist-prev")
+        self.at("b", 5)
+        self.say("set_property", "playlist-pos", 3)
+        self.at("d", 80)
+        self.say("quit")
+        self.wait(lambda: self.places and self.places[-1][0] == "d", "the last one's place")
+        self.assertEqual(self.watched, [("b", 0.8)])
+        self.assertEqual(self.places, [("a", 0.5), ("b", 0.8), ("c", 0.8), ("b", 0.1),
+                                       ("d", 0.8)])
 
 
 if __name__ == "__main__":

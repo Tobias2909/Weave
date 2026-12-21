@@ -4741,6 +4741,7 @@ class Bridge(QObject):
         video.started.connect(self._on_video_started)
         video.stopped.connect(self._on_video_stopped)
         video.watched.connect(self._on_video_watched)
+        video.placeKept.connect(self._on_video_place)
         video.failed.connect(self._on_video_failed)
         video.gone.connect(self._on_video_gone)
         video.trackChanged.connect(self.watchChanged.emit)
@@ -5224,6 +5225,10 @@ class Bridge(QObject):
     def _on_video_watched(self, key: str, progress: float) -> None:
         self._db.set_watched(key, progress, "weave")
         self.reload()
+
+    def _on_video_place(self, key: str, seconds: float, length: float) -> None:
+        """How far the video in the window is, for the bar on its card."""
+        self._model.note_progress(key, min(1.0, seconds / length))
 
     def _on_video_failed(self, said: str) -> None:
         self._set_status(said)

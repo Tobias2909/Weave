@@ -103,7 +103,8 @@ emotes = 60
 
 [watched]
 # Fraction of the duration that counts as watched. Reaching the end always
-# counts, whatever this is set to.
+# counts, whatever this is set to, and so does going on to the next video of a
+# playlist or a queue with three quarters behind you.
 threshold = 0.85
 
 [twitch]

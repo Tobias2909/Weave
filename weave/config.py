@@ -16,6 +16,10 @@ from typing import Any
 from . import paths
 from .db import FeedTiers
 
+# How much of a video is enough to call it watched when the next one is gone on
+# to, against the threshold in the config for one that plays on.
+MOVING_ON = 0.75
+
 DEFAULTS: dict[str, dict[str, Any]] = {
     "youtube": {
         "browser_profile": "auto",
@@ -238,6 +242,13 @@ class Config:
     @property
     def scroll_rows_per_notch(self) -> float:
         return min(3.0, max(0.05, float(self.get("ui", "scroll_rows_per_notch"))))
+
+    @property
+    def watched_moving_on(self) -> float:
+        """How much of a video is enough once the next one is gone on to. Less
+        than while it plays, since what is skipped then is the end of it, and
+        never more than what counts anyway."""
+        return min(MOVING_ON, self.watched_threshold)
 
     @property
     def watched_threshold(self) -> float:

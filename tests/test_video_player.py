@@ -246,6 +246,36 @@ class WhereItWasLeft(_Base):
         self.player.play_now(video("b"))
         self.assertEqual(self.db.video_position("yt:a"), (400.0, 1200.0))
 
+    def left(self, at, how):
+        """The second of three, left at this second of its hundred."""
+        places = []
+        self.player.placeKept.connect(lambda *place: places.append(place))
+        self.player.play_list([video("a"), video("b"), video("c")])
+        self.player.next()
+        self.player._dur = 100.0
+        self.player._pos = float(at)
+        how()
+        return self.watched, places, self.db.video_position("yt:b")
+
+    def test_going_on_halfway_keeps_its_place_and_says_so(self):
+        self.assertEqual(self.left(50, self.player.next),
+                         ([], [("yt:b", 50.0, 100.0)], (50.0, 100.0)))
+
+    def test_going_on_near_the_end_counts_as_watched(self):
+        self.db.set_video_position("yt:b", 40.0, 100.0)
+        self.assertEqual(self.left(78, self.player.next), ([("yt:b", 0.78)], [], None))
+
+    def test_so_does_picking_a_later_one_from_the_queue(self):
+        self.assertEqual(self.left(78, lambda: self.player.jumpTo(2))[0], [("yt:b", 0.78)])
+
+    def test_going_back_does_not(self):
+        for how in (self.player.previous, lambda: self.player.jumpTo(0)):
+            self.player.stop()
+            self.assertEqual(self.left(78, how)[::2], ([], (78.0, 100.0)))
+
+    def test_nor_does_closing_it(self):
+        self.assertEqual(self.left(78, self.player.stop)[::2], ([], (78.0, 100.0)))
+
     def test_watching_it_through_forgets_where_it_was(self):
         self.db.set_video_position("yt:a", 300.0, 100.0)
         self.player.play_now(video("a"))

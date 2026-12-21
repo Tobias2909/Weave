@@ -384,6 +384,63 @@ class TheChildrenHandedAVideo(unittest.TestCase):
         self.assertTrue(said and "could not start" in said[0])
 
 
+class GoingOnToTheNext(unittest.TestCase):
+    """An ending skipped by going on to the next video is still a video
+    watched, from three quarters of it."""
+
+    def setUp(self):
+        self.watcher = _IpcWatcher(Path("/nonexistent.sock"), threshold=0.85)
+        self.seen: list[tuple[str, float]] = []
+        self.watcher.watched.connect(lambda key, share: self.seen.append((key, share)))
+        self.places: list[tuple[str, float, float]] = []
+        self.watcher.left.connect(lambda *place: self.places.append(place))
+        self.watcher._had_session = True
+
+    def feed(self, name, data):
+        self.watcher._handle({"event": "property-change", "name": name, "data": data})
+
+    def leave(self, at, then, reason="stop", seekable=True, watcher_saw=(1, 2, 3)):
+        """The second of three left at this second of its hundred."""
+        self.feed("playlist", [{"filename": f"u{n}", "id": n} for n in watcher_saw])
+        self.feed("path", YT)
+        self.feed("duration", 100.0)
+        self.feed("seekable", seekable)
+        for second in range(at + 1):
+            self.feed("time-pos", float(second))
+        self.watcher._handle({"event": "end-file", "reason": reason, "playlist_entry_id": 2})
+        if then is not None:
+            self.watcher._handle({"event": "start-file", "playlist_entry_id": then})
+            self.feed("path", YT_OTHER)
+
+    def test_near_its_end_it_was_watched(self):
+        self.leave(78, then=3)
+        self.assertEqual(self.seen, [("yt:aaaaaaaaaaa", 0.78)])
+
+    def test_earlier_than_that_only_its_place_is_kept(self):
+        self.leave(50, then=3)
+        self.assertEqual((self.seen, self.places), ([], [("yt:aaaaaaaaaaa", 50.0, 100.0)]))
+
+    def test_going_back_is_not_going_on(self):
+        self.leave(78, then=1)
+        self.assertEqual((self.seen, self.places), ([], [("yt:aaaaaaaaaaa", 78.0, 100.0)]))
+
+    def test_nor_is_something_else_altogether(self):
+        self.leave(78, then=9)
+        self.assertEqual(self.seen, [])
+
+    def test_nor_is_closing_mpv(self):
+        self.leave(78, then=None, reason="quit")
+        self.watcher._handle({"event": "shutdown"})
+        self.assertEqual((self.seen, self.places), ([], [("yt:aaaaaaaaaaa", 78.0, 100.0)]))
+
+    def test_a_broadcast_is_never_watched(self):
+        self.leave(78, then=3, seekable=False)
+        self.assertEqual((self.seen, self.places), ([], []))
+
+    def test_a_lower_threshold_of_ones_own_is_not_raised_by_it(self):
+        self.assertEqual(_IpcWatcher(Path("/x"), threshold=0.5)._moving_on, 0.5)
+
+
 class TheVideoReallyPlaying(unittest.TestCase):
     """The music gives way when the picture moves, not when mpv is handed an
     address. mpv names the file seconds before it has resolved anything, and
