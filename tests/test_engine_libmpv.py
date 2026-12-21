@@ -767,6 +767,8 @@ class APictureLeftUnchosen(unittest.TestCase):
         self.one._mpv["vo"] = "null"
         self.said: list = []
         self.one.started.connect(self.said.append)
+        self.known: list = []
+        self.one._videoKnown.connect(lambda url, on: self.known.append(url))
 
     def tearDown(self) -> None:
         self.one.quit()
@@ -788,6 +790,9 @@ class APictureLeftUnchosen(unittest.TestCase):
         self.one.add_video(picture)
         self.assertTrue(self.until(lambda: any(
             track.get("type") == "video" for track in self.one._mpv.track_list)))
+        # Its answer first. Taken off while that was still out, the picture was
+        # put back on by it, MEASURED 8 times in 12.
+        self.assertTrue(self.until(lambda: picture in self.known), "no answer about the picture")
         self.one._mpv["vid"] = "no"
         self.assertTrue(self.until(lambda: not self.one._video_on()))
         return picture
