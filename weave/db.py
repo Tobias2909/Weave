@@ -362,9 +362,10 @@ CREATE TABLE IF NOT EXISTS hidden_streams (
     hidden_at   INTEGER NOT NULL
 );
 
--- Where a video played in the window was left, so it starts there again next
--- time. Weave's own record: mpv keeps its own in its watch_later files, and the
--- two are left apart. Gone once the video counts as watched.
+-- Where a video was left, in the window or in mpv, so its card can say how far
+-- it got and the window starts there again next time. Weave's own record: mpv
+-- keeps its own in its watch_later files, which are only ever read. Gone once
+-- the video counts as watched.
 CREATE TABLE IF NOT EXISTS video_positions (
     video_key  TEXT PRIMARY KEY,
     seconds    REAL NOT NULL,
@@ -3188,8 +3189,7 @@ class Database:
                 f"SELECT ext_id, key, title, avatar_url, member_of FROM channels "
                 f"WHERE platform='youtube' AND ext_id IN ({marks})", channel_ids)}
         marks = ",".join("?" * len(keys))
-        watched = {row[0] for row in self.conn.execute(
-            f"SELECT video_key FROM watched WHERE video_key IN ({marks})", keys)}
+        watched = self.watched_among(keys)
         # Taken out of sight by hand. A search answers from the source rather
         # than from any table here, so this is the only place such a row can be
         # left out, and one worth hiding is worth hiding wherever it turns up.
@@ -3986,12 +3986,28 @@ class Database:
                 (video_key, int(time.time()), progress, source),
             )
 
+    def watched_among(self, keys: list[str]) -> set[str]:
+        """Which of these videos have been watched."""
+        marks = ",".join("?" * len(keys))
+        return {row[0] for row in self.conn.execute(
+            f"SELECT video_key FROM watched WHERE video_key IN ({marks})", keys)}
+
     def video_position(self, video_key: str) -> tuple[float, float] | None:
         """Where a video played in the window was left, and how long it is."""
         row = self.conn.execute(
             "SELECT seconds, length FROM video_positions WHERE video_key=?",
             (video_key,)).fetchone()
         return (float(row["seconds"]), float(row["length"])) if row else None
+
+    def video_places(self, keys: list[str]) -> dict[str, tuple[float, float, int]]:
+        """Where each of these was left, how long it is and when that was
+        written down, for the ones left anywhere."""
+        marks = ",".join("?" * len(keys))
+        return {row["video_key"]: (float(row["seconds"]), float(row["length"]),
+                                   int(row["updated_at"]))
+                for row in self.conn.execute(
+                    "SELECT video_key, seconds, length, updated_at FROM video_positions "
+                    f"WHERE video_key IN ({marks})", keys)}
 
     def set_video_position(self, video_key: str, seconds: float, length: float) -> None:
         with self.conn as conn:

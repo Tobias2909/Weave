@@ -101,15 +101,18 @@ class FeedModel(QAbstractListModel):
         """
         built = [self._build(row) for row in rows]
 
-        # Partial progress comes from mpv's own resume files rather than being
-        # tracked here. Looked up in one pass for the rows actually on screen.
-        positions = mpv_progress.positions_for([r["url"] for r in built],
-                                               self._watch_later_dir)
+        # How far each one got, from mpv's own resume files and from what was
+        # seen here, whichever was written down later. Looked up in one pass
+        # for the rows actually on screen.
+        files = mpv_progress.places_for([r["url"] for r in built], self._watch_later_dir)
+        places = self._db.video_places([r["key"] for r in built])
         for item, row in zip(built, rows):
-            seconds = positions.get(item["url"])
-            duration = row["duration_s"]
-            item["progress"] = (min(1.0, seconds / duration)
-                                if seconds and duration and duration > 0 else 0.0)
+            seconds, written = files.get(item["url"], (0.0, 0.0))
+            duration = row["duration_s"] or 0
+            own = places.get(item["key"])
+            if own and own[2] >= int(written):
+                seconds, duration = own[0], own[1] or duration
+            item["progress"] = min(1.0, seconds / duration) if duration > 0 else 0.0
 
         keys = [row["key"] for row in built]
         known = [row["key"] for row in self._rows]

@@ -41,6 +41,7 @@ from ..sources import search as search_source
 from ..sources import watchnext
 from ..sources import progress as mpv_progress
 from ..player.mpv import WRAPPER_NAME, Player
+from ..video import RESUME_FROM_S
 from ..poller import (
     ChannelAdder,
     ChannelAvatarsFetcher,
@@ -765,6 +766,7 @@ class Bridge(QObject):
         self._panel_width = self._db.get_int("panel_width", 380)
 
         self._player.watched.connect(self._on_watched)
+        self._player.left.connect(self._on_left)
         self._player.nowPlaying.connect(self._on_now_playing)
         self._player.stopped.connect(self._on_player_stopped)
         self._player.failed.connect(self._on_player_failed)
@@ -1836,6 +1838,12 @@ class Bridge(QObject):
         if self._view_kind == SEARCH and self._search_scope == "youtube":
             # Results from YouTube are not stored anywhere. They are joined to
             # what is known here so a channel already followed keeps its icon.
+            # What was watched is read again each time, since these rows are
+            # held here and a video marked while they are on screen has to say
+            # so on its card.
+            seen = self._db.watched_among([row["key"] for row in self._web_results])
+            for row in self._web_results:
+                row["watched"] = row["key"] in seen
             self._model.show(self._web_results)
             self.emptyHintChanged.emit()
             return
@@ -5439,11 +5447,19 @@ class Bridge(QObject):
     def markWatched(self, key: str) -> None:
         self._db.set_watched(key, None, "manual")
         self.reload()
+        self._say_watched(key)
 
     @Slot(str)
     def markUnwatched(self, key: str) -> None:
         self._db.clear_watched(key)
         self.reload()
+        self._say_watched(key)
+
+    def _say_watched(self, key: str) -> None:
+        """The panel's menu offers the other of the two marks, so it has to
+        hear about this one."""
+        if key == self._detail_key:
+            self.detailChanged.emit()
 
     @Slot(bool)
     def setHideWatched(self, value: bool) -> None:
@@ -8313,8 +8329,22 @@ class Bridge(QObject):
 
     def _on_watched(self, key: str, progress: float) -> None:
         self._db.set_watched(key, progress, "mpv")
+        # Where it was left an earlier time, which its card would go on saying.
+        self._db.forget_video_position(key)
         self.reload()
+        self._say_watched(key)
         self._set_status(f"marked watched at {int(progress * 100)} percent")
+
+    def _on_left(self, key: str, seconds: float, length: float) -> None:
+        """mpv moved on from a video, or closed. Where it was is kept under the
+        same rule as a video left in the window, and its card says so at once.
+        One that got far enough to count as watched has no place to keep."""
+        share = min(1.0, seconds / length)
+        if share >= self._cfg.watched_threshold:
+            self._db.forget_video_position(key)
+        elif seconds >= RESUME_FROM_S:
+            self._db.set_video_position(key, seconds, length)
+            self._model.note_progress(key, share)
 
     def _on_challenge_answered(self, trouble: str) -> None:
         """What a signed in request is missing, said up front.

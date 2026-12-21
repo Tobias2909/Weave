@@ -5,13 +5,17 @@ arrive. Resetting a model sends the view back to the top, and being thrown to
 the top is exactly what loading more at the bottom of a long list must not do.
 """
 
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication
 
 from weave.db import Database
+from weave.ids import watch_url
+from weave.sources.progress import filename_for
 from weave.ui.feed_model import FeedModel
 
 _app = QCoreApplication.instance() or QCoreApplication([])
@@ -42,6 +46,46 @@ class Showing(unittest.TestCase):
     def tearDown(self):
         self.db.close()
         self._tmp.cleanup()
+
+    def progress(self):
+        return self.model.row_at(0)["progress"]
+
+    def with_a_resume_file(self, seconds, written):
+        """mpv's own word on the first video, written down at that time."""
+        folder = Path(self._tmp.name) / "watch_later"
+        folder.mkdir(exist_ok=True)
+        held = folder / filename_for(watch_url("youtube", "aaaaaaaaaaa"))
+        held.write_text(f"start={seconds}\n")
+        os.utime(held, (written, written))
+        self.model = FeedModel(self.db, folder)
+
+    def test_a_place_kept_here_is_the_bar(self):
+        self.db.set_video_position("yt:aaaaaaaaaaa", 30.0, 60.0)
+        self.model.show([row("aaaaaaaaaaa")])
+        self.assertEqual(self.progress(), 0.5)
+
+    def test_the_length_kept_with_it_does_when_the_row_has_none(self):
+        self.db.set_video_position("yt:aaaaaaaaaaa", 30.0, 120.0)
+        self.model.show([dict(row("aaaaaaaaaaa"), duration_s=None)])
+        self.assertEqual(self.progress(), 0.25)
+
+    def test_of_two_places_the_later_one_counts(self):
+        self.db.set_video_position("yt:aaaaaaaaaaa", 30.0, 60.0)
+        self.with_a_resume_file(15.0, time.time() - 3600)
+        self.model.show([row("aaaaaaaaaaa")])
+        self.assertEqual(self.progress(), 0.5)
+        self.with_a_resume_file(15.0, time.time() + 3600)
+        self.model.show([row("aaaaaaaaaaa")])
+        self.assertEqual(self.progress(), 0.25)
+
+    def test_a_place_that_moves_is_said_on_its_card_alone(self):
+        self.model.show([row("aaaaaaaaaaa"), row("bbbbbbbbbbb")])
+        self.changes.clear()
+        self.model.note_progress("yt:bbbbbbbbbbb", 0.4)
+        self.model.note_progress("yt:bbbbbbbbbbb", 0.4)
+        self.model.note_progress("yt:zzzzzzzzzzz", 0.4)
+        self.assertEqual(self.changes, [(1, 1)])
+        self.assertEqual(self.model.row_at(1)["progress"], 0.4)
 
     def test_a_longer_list_that_starts_the_same_is_an_addition(self):
         self.model.show([row("aaaaaaaaaaa"), row("bbbbbbbbbbb")])

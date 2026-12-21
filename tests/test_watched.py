@@ -95,6 +95,53 @@ class Rule(unittest.TestCase):
         self.assertEqual(self.watcher._max_pos, 0.0)
         self.assertIsNone(self.watcher._duration)
 
+    def left(self):
+        found = []
+        self.watcher.left.connect(lambda k, s, d: found.append((k, s, d)))
+        return found
+
+    def test_going_on_to_the_next_says_where_the_last_one_was(self):
+        # mpv writes a place down only when it quits, so without this a video
+        # moved on from inside its playlist was left nowhere at all.
+        left = self.left()
+        self.load(YT)
+        self.feed("time-pos", 0.0)
+        self.feed("time-pos", 60.0)
+        self.watcher._handle({"event": "end-file", "reason": "stop"})
+        self.load(YT_OTHER)
+        self.assertEqual(left, [("yt:aaaaaaaaaaa", 60.0, 100.0)])
+
+    def test_it_is_where_it_was_and_not_how_far_it_ever_got(self):
+        left = self.left()
+        self.load(YT)
+        self.feed("time-pos", 60.0)
+        self.feed("time-pos", 20.0)
+        self.watcher._handle({"event": "end-file", "reason": "quit"})
+        self.watcher._handle({"event": "shutdown"})
+        self.assertEqual(left, [("yt:aaaaaaaaaaa", 20.0, 100.0)])
+
+    def test_a_player_that_was_killed_left_it_somewhere_too(self):
+        left = self.left()
+        self.load(YT)
+        self.feed("time-pos", 40.0)
+        self.watcher._announce_gone()
+        self.assertEqual(left, [("yt:aaaaaaaaaaa", 40.0, 100.0)])
+
+    def test_one_played_to_its_end_was_left_there(self):
+        left = self.left()
+        self.load(YT)
+        self.feed("time-pos", 97.0)
+        self.watcher._handle({"event": "end-file", "reason": "eof"})
+        self.assertEqual(left, [("yt:aaaaaaaaaaa", 100.0, 100.0)])
+
+    def test_a_broadcast_is_left_nowhere(self):
+        left = self.left()
+        self.load(YT)
+        self.feed("seekable", False)
+        self.feed("time-pos", 60.0)
+        self.watcher._handle({"event": "end-file", "reason": "quit"})
+        self.assertEqual(left, [])
+
     def test_a_live_stream_is_never_marked(self):
         # The trap this guards. mpv reports a duration for a live stream, but
         # it is the length of the sliding window rather than of the stream,

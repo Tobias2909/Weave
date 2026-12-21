@@ -141,6 +141,10 @@ class _IpcWatcher(QThread):
     nowPlaying = Signal(str, str)     # key, media title
     moving = Signal(str)              # key, or "" for a file with none: it is starting
     watched = Signal(str, float)      # key, progress
+    # key, seconds, length: where a file was when it was left. mpv writes a
+    # place of its own down only when it quits, so a video moved on from
+    # inside its playlist was left nowhere at all.
+    left = Signal(str, float, float)
     connectionChanged = Signal(bool)
     stopped = Signal()                # mpv went away
     # mpv's own playlist, whole, every time it changes: each entry its
@@ -174,6 +178,9 @@ class _IpcWatcher(QThread):
         self._pending_live = False
         self._live_current = False
         self._max_pos = 0.0
+        # Where the file is now, and None once that has been handed on, since
+        # one file ending is reported more than once.
+        self._last_pos: float | None = None
         self._reported: set[str] = set()
         self._last_whole_second = -1
         # The first duration this file reported and whether it has grown since.
@@ -247,6 +254,8 @@ class _IpcWatcher(QThread):
     def _announce_gone(self) -> None:
         if not self._had_session:
             return
+        # A player that was killed said nothing on its way out.
+        self._say_left()
         self._had_session = False
         self._key = None
         self.playlistChanged.emit([])
@@ -350,6 +359,7 @@ class _IpcWatcher(QThread):
                 # that was already playing when the watcher reached it.
                 self._starting(f"moving at={float(data):.2f}")
             self._max_pos = max(self._max_pos, float(data))
+            self._last_pos = float(data)
             whole = int(data)
             if whole == self._last_whole_second:
                 return
@@ -369,6 +379,7 @@ class _IpcWatcher(QThread):
         self._duration = None
         self._seekable = None
         self._max_pos = 0.0
+        self._last_pos = None
         self._last_whole_second = -1
         self._first_duration = None
         self._duration_grew = False
@@ -417,9 +428,21 @@ class _IpcWatcher(QThread):
         if self._key and progress is not None and progress >= self._threshold:
             self._report(progress)
 
+    def _say_left(self) -> None:
+        """Hand on where the file was when it was left, once per file."""
+        at, self._last_pos = self._last_pos, None
+        if at is None or not self._key or not self._key.startswith("yt:"):
+            return
+        if self._duration and not self._is_live():
+            self.left.emit(self._key, at, self._duration)
+
     def _flush(self, reached_end: bool) -> None:
         if not self._key:
             return
+        if reached_end:
+            # From here on it is at its end, whatever was reported last.
+            self._last_pos = self._duration
+        self._say_left()
         progress = self._progress()
         if reached_end and (not self._is_live() or self._key.startswith("yt:")):
             # Not held back by the grace, and for a stream not by the live
@@ -513,6 +536,8 @@ class Player(QObject):
     # What mpv opened has started to play. What the music waits for.
     moving = Signal(str)
     watched = Signal(str, float)
+    # Where a video was when mpv moved on from it or closed.
+    left = Signal(str, float, float)
     connectionChanged = Signal(bool)
     stopped = Signal()
     failed = Signal(str)
@@ -538,6 +563,7 @@ class Player(QObject):
         self._watcher.nowPlaying.connect(self.nowPlaying)
         self._watcher.moving.connect(self.moving)
         self._watcher.watched.connect(self.watched)
+        self._watcher.left.connect(self.left)
         self._watcher.connectionChanged.connect(self.connectionChanged)
         self._watcher.stopped.connect(self.stopped)
         self._watcher.playlistChanged.connect(self.playlistChanged)
