@@ -1,5 +1,6 @@
 """Image cache tests. Pure functions and the on disk layout, no network."""
 
+import json
 import os
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtCore import QBuffer, QIODevice, QSize
 from PySide6.QtGui import QImage, QImageReader
 
 from weave import imagecache
@@ -332,6 +333,131 @@ with tempfile.TemporaryDirectory() as folder:
     settle(0.3)
     print("done", flush=True)
 """
+
+
+class DecodedAsBigAsItIsDrawn(unittest.TestCase):
+    """A cover came in at 1280 across for a tile of 132, and a page of them
+    held 750 MB."""
+
+    def read(self, wanted, width=1280, height=720):
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(0)
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.ReadWrite)
+        image.save(buffer, "PNG")
+        buffer.seek(0)
+        made = imagecache._read(QImageReader(buffer), wanted)
+        return made.width(), made.height()
+
+    def test_it_covers_the_box_and_keeps_its_own_shape(self):
+        self.assertEqual(self.read(QSize(144, 144)), (256, 144))
+        self.assertEqual(self.read(QSize(320, 90)), (320, 180))
+
+    def test_it_is_never_made_bigger_than_it_is(self):
+        self.assertEqual(self.read(QSize(2000, 2000)), (1280, 720))
+
+    def test_a_box_nobody_gave_the_size_of_leaves_it_alone(self):
+        for wanted in (None, QSize(), QSize(0, 0), QSize(200, 0)):
+            self.assertEqual(self.read(wanted), (1280, 720))
+
+    def test_a_sliver_does_not_vanish(self):
+        self.assertEqual(self.read(QSize(1, 1), 1200, 4), (300, 1))
+
+
+# In a process of its own, since pictures need a whole application and the first
+# test to run here may have made a smaller one.
+IN_A_BOX = """
+import json, sys, time
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+from PySide6.QtQuick import QQuickImageProvider
+
+app = QGuiApplication([])
+asked = []
+
+class Provider(QQuickImageProvider):
+    def requestImage(self, name, _size, wanted):
+        asked.append([name, wanted.width(), wanted.height()])
+        image = QImage(max(1, wanted.width()), max(1, wanted.height()),
+                       QImage.Format.Format_RGB32)
+        image.fill(0)
+        return image
+
+engine = QQmlEngine()
+engine.addImageProvider("made", Provider(QQuickImageProvider.ImageType.Image))
+made = QQmlComponent(engine)
+made.setData(b'''
+    import QtQuick
+    RoundedImage {
+        property int now: status
+        width: 132; height: 132; source: "image://made/first"
+    }
+''', QUrl.fromLocalFile(sys.argv[1] + "/probe.qml"))
+box = made.create()
+assert box is not None, made.errorString()
+said = {}
+
+def then(what, **changes):
+    for name, value in changes.items():
+        box.setProperty(name, value)
+    app.processEvents()
+    until = time.monotonic() + 5.0
+    while box.property("now") == 2 and time.monotonic() < until:     # Loading
+        app.processEvents()
+        time.sleep(0.002)
+    app.processEvents()
+    said[what] = list(asked)
+    asked.clear()
+
+then("at first")
+then("wider within the step", width=180)
+then("narrower", width=60)
+then("past it", width=400, height=225)
+then("small again", width=40, height=40)
+then("another picture", source=QUrl("image://made/second"))
+then("another without a size", width=0, source=QUrl("image://made/third"))
+then("and then with one", width=132)
+then("none", source=QUrl())
+said["status"] = box.property("now")
+print(json.dumps(said))
+"""
+
+
+class ThePictureInItsBox(unittest.TestCase):
+    """RoundedImage asks for what it draws, and as rarely as it can."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(imagecache.__file__).parent
+        done = subprocess.run([sys.executable, "-c", IN_A_BOX, str(root / "qml")],
+                              capture_output=True, text=True, timeout=60, cwd=root.parent,
+                              env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+        if done.returncode:
+            raise AssertionError(done.stderr[-2000:])
+        cls.said = json.loads(done.stdout)
+
+    def test_once_in_steps_and_not_at_its_full_size(self):
+        self.assertEqual(self.said["at first"], [["first", 192, 192]])
+
+    def test_a_box_that_stays_within_the_step_asks_for_nothing(self):
+        self.assertEqual(self.said["wider within the step"], [])
+        self.assertEqual(self.said["narrower"], [])
+
+    def test_one_that_outgrows_it_asks_again_once(self):
+        self.assertEqual(self.said["past it"], [["first", 448, 256]])
+        self.assertEqual(self.said["small again"], [])
+
+    def test_another_picture_is_read_at_the_size_the_box_has_now(self):
+        self.assertEqual(self.said["another picture"], [["second", 64, 64]])
+
+    def test_a_box_without_a_size_waits_for_one(self):
+        self.assertEqual(self.said["another without a size"], [])
+        self.assertEqual(self.said["and then with one"], [["third", 192, 64]])
+
+    def test_no_picture_is_no_picture(self):
+        self.assertEqual(self.said["none"], [])
+        self.assertEqual(self.said["status"], 0)
 
 
 class APictureNoLongerWanted(unittest.TestCase):

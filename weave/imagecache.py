@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 import requests
-from PySide6.QtCore import (QBuffer, QIODevice, QMetaObject, QObject, QRunnable, Qt,
+from PySide6.QtCore import (QBuffer, QIODevice, QMetaObject, QObject, QRunnable, QSize, Qt,
                             QThreadPool, Signal)
 from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQuick import QQuickAsyncImageProvider, QQuickImageResponse, QQuickTextureFactory
@@ -151,12 +151,24 @@ def ceiling_label(megabytes: int) -> str:
     return f"{megabytes} MB"
 
 
-def _read(reader: QImageReader) -> QImage:
-    """Decode, shrinking anything bigger than Weave has any use for."""
+def _read(reader: QImageReader, wanted: QSize | None = None) -> QImage:
+    """Decode, shrinking anything bigger than Weave has any use for.
+
+    `wanted` is the box the picture is drawn in, when it was said. A cover is
+    1280 across and a tile a tenth of that, and decoded whole it costs 3.7 MB
+    twice over, once here and once on the graphics card, for a picture the
+    size of a stamp. So it comes out just big enough to cover the box, in its
+    own shape, and never bigger than it is.
+    """
     size = reader.size()
-    if size.isValid() and max(size.width(), size.height()) > MAX_EDGE:
-        reader.setScaledSize(size.scaled(MAX_EDGE, MAX_EDGE,
-                                         Qt.AspectRatioMode.KeepAspectRatio))
+    if size.isValid() and not size.isEmpty():
+        share = min(1.0, MAX_EDGE / max(size.width(), size.height()))
+        if wanted is not None and wanted.width() > 0 and wanted.height() > 0:
+            share = min(share, max(wanted.width() / size.width(),
+                                   wanted.height() / size.height()))
+        if share < 1.0:
+            reader.setScaledSize(QSize(max(1, round(size.width() * share)),
+                                       max(1, round(size.height() * share))))
     return reader.read()
 
 
@@ -338,7 +350,7 @@ class _Response(QQuickImageResponse, QRunnable):
     otherwise."""
 
     def __init__(self, url: str, directory: Path, ttl_seconds: int,
-                 reporter: Reporter | None = None) -> None:
+                 reporter: Reporter | None = None, wanted: QSize | None = None) -> None:
         QQuickImageResponse.__init__(self)
         QRunnable.__init__(self)
         url, self._slot = _unmarked(url)
@@ -348,6 +360,8 @@ class _Response(QQuickImageResponse, QRunnable):
         self._fail_path = self._path.with_suffix(FAIL_SUFFIX)
         self._reporter = reporter
         self._ttl = ttl_seconds
+        # A copy, since the one handed over is only good while Qt is asking.
+        self._wanted = QSize(wanted) if wanted is not None else None
         self._image = QImage()
         self._error = ""
         # The engine owns the response and deletes it once it has finished, so
@@ -440,7 +454,7 @@ class _Response(QQuickImageResponse, QRunnable):
     def _load_from_disk(self, any_age: bool = False) -> bool:
         if not any_age and not self._fresh():
             return False
-        image = _read(QImageReader(str(self._path)))
+        image = _read(QImageReader(str(self._path)), self._wanted)
         if image.isNull():
             return False
         self._image = image
@@ -482,7 +496,7 @@ class _Response(QQuickImageResponse, QRunnable):
             # a length read out of freed memory. setData copies.
             buffer.setData(payload)
             buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-            image = _read(QImageReader(buffer))
+            image = _read(QImageReader(buffer), self._wanted)
             if image.isNull():
                 reason = "unreadable"
                 break
@@ -529,7 +543,8 @@ class CachedImageProvider(QQuickAsyncImageProvider):
         self._pool.setMaxThreadCount(MAX_PARALLEL)
 
     def requestImageResponse(self, image_id: str, requested_size):
-        response = _Response(image_id, self._directory, self._ttl, self.reporter)
+        response = _Response(image_id, self._directory, self._ttl, self.reporter,
+                             requested_size)
         self._pool.start(response)
         return response
 
