@@ -503,6 +503,9 @@ class TheMusicPlaces(unittest.TestCase):
             def play_items(self, items, start=0):
                 self.queued.append((len(items), start))
 
+            def press_waits(self):
+                return False
+
         bridge = make_bridge()
         self.open_mix(bridge)
         del bridge.playResult                # the real one, since that is the question
@@ -541,6 +544,7 @@ class PressingATile(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         Bridge.showMusic(bridge)
+        bridge._audio = None
         bridge.stations = []
         # The song pressed is now handed over as well, so it can start
         # before the station it seeds has been fetched.
@@ -583,6 +587,9 @@ class PressingATile(unittest.TestCase):
 
             def play_items(self, items, start=0):
                 self.queued.append((items, start))
+
+            def press_waits(self):
+                return False
 
         bridge = make_bridge()
         bridge._audio = Audio()

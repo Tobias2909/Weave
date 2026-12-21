@@ -729,6 +729,9 @@ class AudioPlayer(QObject):
         self._fade.finished.connect(self._on_fade_done)
         self._pause_after_fade = False
         self._auto_pause = (db.get_state("music_autopause", "1") != "0") if db else True
+        # What pressing a song does while another is under way: plays it, or
+        # puts it on the end of the queue.
+        self._press_adds = (db.get_state("music_press_adds", "0") == "1") if db else False
         # Set when a video starting is what paused the music, so the music can
         # come back once the video stops. Anything done to the music by hand in
         # between means it is no longer the video's to give back.
@@ -923,6 +926,7 @@ class AudioPlayer(QObject):
     repeat = Property(int, _get_repeat, notify=stateChanged)
     repeatLabel = Property(str, _get_repeat_label, notify=stateChanged)
     autoPause = Property(bool, _get_auto_pause, notify=stateChanged)
+    pressAdds = Property(bool, lambda self: self._press_adds, notify=stateChanged)
     queueLength = Property(int, _get_queue_length, notify=trackChanged)
     queue = Property("QVariantList", _get_queue, notify=queueChanged)
 
@@ -1901,6 +1905,19 @@ class AudioPlayer(QObject):
         if self._db is not None:
             self._db.set_state("music_autopause", "1" if value else "0")
         self.stateChanged.emit()
+
+    @Slot(bool)
+    def setPressAdds(self, value: bool) -> None:
+        self._press_adds = bool(value)
+        if self._db is not None:
+            self._db.set_state("music_press_adds", "1" if value else "0")
+        self.stateChanged.emit()
+
+    def press_waits(self) -> bool:
+        """Whether a song pressed now goes on the end of the queue. Only behind
+        something under way, paused included: a queue that has run out would
+        take the song and stay silent."""
+        return self._press_adds and bool(self._queue) and not self._idle
 
     # ---- the picture ------------------------------------------------------
 

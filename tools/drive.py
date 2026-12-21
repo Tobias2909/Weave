@@ -1231,8 +1231,20 @@ class Smoke:
         self.check("a section is cut to one row", 0 < len(tiles) < total
                    and len({read(tile, "y") for tile in tiles}) == 1,
                    f"{len(tiles)} tiles of {total}")
-        self.check("the two rows end in a See all tile",
-                   more is not None and bool(read(more, "visible")))
+        self.check("which fills the page from edge to edge, in the shape of a video",
+                   0 <= read(row, "width") - edge < len(tiles)
+                   and abs(read(tiles[0], "width") * 9 / 16 - read(tiles[0], "height")) < 1,
+                   f"to {edge:.0f} of {read(row, 'width'):.0f}, "
+                   f"{read(tiles[0], 'width'):.0f} by {read(tiles[0], 'height'):.0f}")
+        self.check("with a See all beside its heading",
+                   more is not None and bool(read(more, "visible"))
+                   and str(read(more, "text")) == f"See all {total}")
+        out_of_sight = [tile for tile in row.childItems()
+                        if read(tile, "title") and not read(tile, "visible")]
+        self.check("and what does not fit asks for no picture",
+                   bool(out_of_sight) and not any(str(read(tile, "picture"))
+                                                  for tile in out_of_sight),
+                   f"{len(out_of_sight)} out of sight")
         pictures = [str(read(tile, "picture")) for tile in tiles
                     if read(tile, "picture") is not None]
         self.check("the tiles carry a picture", bool(pictures) and all(pictures),
@@ -1300,6 +1312,27 @@ class Smoke:
         self.check("the player draws the artwork beside what is playing",
                    source_of(find(window, "nowPlayingArt")) == art,
                    source_of(find(window, "nowPlayingArt")))
+
+        # With the bar told to add, a press goes behind what plays. Told not
+        # to, it takes over, which the press above showed.
+        adds = find(window, "pressAddsButton")
+        call(adds, "clicked")
+        settle(0.2)
+        # Offline none of them can play, and a press behind a player that has
+        # stopped plays, so it is told that one is.
+        bridge._audio._idle = False
+        bridge.playShelfItem(0, 4)
+        settle(0.3)
+        queued = [row["title"] for row in read(bridge._audio, "queue")]
+        self.check("with Add to queue lit, a song pressed goes on the end",
+                   bool(read(adds, "accent")) and queued == ["Track 0", "Track 1", "Track 2",
+                                                             "Track 4"],
+                   ", ".join(queued))
+        bridge._audio.removeFromQueue(3)
+        call(adds, "clicked")
+        settle(0.2)
+        self.check("and it goes out again", not bool(read(adds, "accent"))
+                   and len(read(bridge._audio, "queue")) == 3)
 
         # The play button on the middle of the bar, wherever the words and the
         # settings either side of it end. A window too narrow for that pushes

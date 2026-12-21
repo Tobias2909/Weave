@@ -554,6 +554,15 @@ Rectangle {
             onClicked: Audio.cycleRepeat()
         }
         FlatButton {
+            // What a press on a song does while another plays.
+            objectName: "pressAddsButton"
+            text: "Add to queue"
+            hint: Audio.pressAdds ? "A song you press goes on the end of the queue"
+                                  : "A song you press plays at once"
+            accent: Audio.pressAdds
+            onClicked: Audio.setPressAdds(!Audio.pressAdds)
+        }
+        FlatButton {
             // Two things playing at once is never wanted, but it is a choice.
             objectName: "autoPauseButton"
             text: "Pause for video"
@@ -565,8 +574,9 @@ Rectangle {
 
         Slider {
             id: volume
-            // Long enough that a small change is a small movement.
-            Layout.preferredWidth: 170
+            // Long enough that a small change is a small movement, and shorter
+            // where the buttons beside it need the room.
+            Layout.preferredWidth: bar.width < 1200 ? 90 : 170
             from: 0
             to: 100
             value: Audio.volume

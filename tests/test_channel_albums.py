@@ -329,6 +329,9 @@ class _Audio:
     def play_items(self, items, start=0, shuffle_rest=False):
         self.played = (items, start, shuffle_rest)
 
+    def press_waits(self):
+        return False
+
 
 class _Signal:
     def emit(self, *_a):

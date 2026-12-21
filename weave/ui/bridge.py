@@ -3808,13 +3808,15 @@ class Bridge(QObject):
         found = self._preview
         if not found or self._audio is None:
             return
-        self._audio.play_items([{
+        track = {
             "key": found["key"], "title": found.get("title") or "",
             "artist": found.get("channel") or "",
             "thumbnail": square_source(qml_source(found["thumbnail_url"])),
             "artistId": (found.get("channelKey") or "").split(":", 1)[-1],
             "live": False, "url": found["url"],
-        }], at_s=float(found.get("start_s") or 0))
+        }
+        if not self._behind_the_rest([track]):
+            self._audio.play_items([track], at_s=float(found.get("start_s") or 0))
         self.closePreview()
 
     @Slot(int)
@@ -6063,6 +6065,24 @@ class Bridge(QObject):
                          clear_after_s=4)
         self._set_status(f"queued {track.get('title', '')}")
 
+    def _behind_the_rest(self, tracks: list) -> bool:
+        """Songs pressed while the bar says to add them: on the end of the
+        queue, with what plays left alone. Answers whether that is what was
+        done, and where it was not the press goes on to play them.
+
+        Only what was pressed, without the station or the rest of the list a
+        press otherwise brings along, since those are there to have something
+        to follow and here something does already.
+        """
+        if not self._audio or not self._audio.press_waits():
+            return False
+        tracks = [track for track in tracks if track]
+        if len(tracks) == 1:
+            self._queue_track(tracks[0], False)
+        elif self._audio.extend(tracks):
+            self._set_notice(f"Added {len(tracks)} songs to the queue", clear_after_s=4)
+        return True
+
     @Slot(int, int, bool)
     def queueShelfItem(self, shelf_index: int, item_index: int,
                        play_next: bool = False) -> None:
@@ -6261,7 +6281,9 @@ class Bridge(QObject):
         if not self._audio or not self._channel_music:
             return
         items = self._track_items(self._channel_music)
-        self._audio.play_items(items, max(0, min(index, len(items) - 1)))
+        index = max(0, min(index, len(items) - 1))
+        if not self._behind_the_rest(items[index:index + 1]):
+            self._audio.play_items(items, index)
 
     def _group_song(self, group_index: int, index: int) -> tuple[dict, dict] | None:
         """One song of one record, and the record it is on."""
@@ -6287,8 +6309,9 @@ class Bridge(QObject):
         items = self._track_items(group["songs"])
         if not items:
             return
-        self._audio.play_items(items, max(0, min(index, len(items) - 1)),
-                               shuffle_rest=bool(group.get("shuffled")))
+        index = max(0, min(index, len(items) - 1))
+        if not self._behind_the_rest(items[index:index + 1]):
+            self._audio.play_items(items, index, shuffle_rest=bool(group.get("shuffled")))
 
     @Slot(int, int, bool)
     def queueChannelGroupSong(self, group_index: int, index: int,
@@ -6526,6 +6549,10 @@ class Bridge(QObject):
         if not items:
             self._set_notice("There is nothing in that box yet", clear_after_s=4)
             return
+        if self._audio.press_waits():
+            # The box as a whole was asked for, so the whole of it is added.
+            self._behind_the_rest(random.sample(items, len(items)) if shuffle else items)
+            return
         start = random.randrange(len(items)) if shuffle else 0
         self._audio.play_items(items, start, shuffle_rest=shuffle)
 
@@ -6535,8 +6562,9 @@ class Bridge(QObject):
         if not self._audio or self._music_tab < 0:
             return
         items = self._track_items(self._box_rows(self._music_tab))
-        if items:
-            self._audio.play_items(items, max(0, min(index, len(items) - 1)))
+        index = max(0, min(index, len(items) - 1))
+        if items and not self._behind_the_rest(items[index:index + 1]):
+            self._audio.play_items(items, index)
 
     def _song_track(self, where: str, first: int, second: int) -> dict | None:
         """A song as the player wants it, from wherever it was pressed."""
@@ -6901,6 +6929,9 @@ class Bridge(QObject):
         video = item.get("videoId")
         playlist = item.get("playlistId")
 
+        if video and self._behind_the_rest([self._song_track("shelf", shelf_index, item_index)]):
+            return
+
         # A kept song is heard among the others that were kept, in no
         # particular order, rather than starting a station of things like it.
         # That is the whole point of having kept them.
@@ -7099,7 +7130,9 @@ class Bridge(QObject):
         if not self._audio or not self._results:
             return
         items = self._track_items(self._results)
-        self._audio.play_items(items, max(0, min(index, len(items) - 1)))
+        index = max(0, min(index, len(items) - 1))
+        if not self._behind_the_rest(items[index:index + 1]):
+            self._audio.play_items(items, index)
 
     @staticmethod
     def _track_items(rows: list) -> list:
@@ -7123,10 +7156,12 @@ class Bridge(QObject):
         found = next((s for s in self._db.sources() if s["id"] == source_id), None)
         if not found:
             return
-        self._audio.play_items([{
+        track = {
             "key": f"source:{found['id']}", "title": found["label"], "artist": "",
             "thumbnail": "", "live": bool(found["live"]), "url": found["url"],
-        }])
+        }
+        if not self._behind_the_rest([track]):
+            self._audio.play_items([track])
 
     @Slot(str)
     def playAudio(self, video_key: str) -> None:
