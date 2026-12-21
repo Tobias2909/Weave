@@ -1835,6 +1835,19 @@ class Smoke:
                    f"open {read(menu, 'opened')}, about {read(window, 'menuKey')}")
         menu.close()
         settle(0.2)
+        # Copying from it says so on this picture, since the card may be on
+        # another page by now, and about no other video.
+        note = item_named(picture, "detailNote")
+        quiet = bool(read(note, "visible"))
+        bridge.copyLink(key)
+        settle(0.2)
+        said_so = bool(read(note, "visible")) and str(read(note, "words"))
+        bridge._set_card_note("yt:someoneelse", "Copied, ready to paste")
+        settle(0.2)
+        self.check("a link copied from it is said on the panel's picture",
+                   not quiet and said_so == "Copied, ready to paste"
+                   and not read(note, "visible"), f"{quiet}, {said_so!r}")
+        bridge._set_card_note("", "")
         # A reply starts where the words it answers start, past that
         # comment's picture, so the two cannot be read as one list. At the old
         # eighteen pixels its picture sat half under its parent's.

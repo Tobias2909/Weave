@@ -161,6 +161,17 @@ Rectangle {
                     acceptedButtons: Qt.RightButton
                     onTapped: if (App.detail.key) panel.cardMenuRequested()
                 }
+
+                // What the menu did, said here as well: its card may be
+                // scrolled away, or on another page.
+                PictureNote {
+                    objectName: "detailNote"
+                    anchors.fill: parent
+                    radius: 8
+                    words: App.detail.key && App.cardNoteKey === App.detail.key
+                           ? App.cardNote : ""
+                    busy: App.cardNoteBusy
+                }
             }
 
             Label {

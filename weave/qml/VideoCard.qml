@@ -125,70 +125,13 @@ Rectangle {
             // Handed to mpv and not yet on screen. Over the picture and
             // inside the same frame, so it covers the duration and the
             // progress bar rather than fighting them for the corner.
-            Rectangle {
-                id: startingWash
+            PictureNote {
                 objectName: "startingWash"
-                visible: card.starting || card.note !== ""
                 anchors.fill: thumbnailFrame
                 radius: thumbnailFrame.radius
-                color: Qt.rgba(0, 0, 0, 0.55)
+                words: card.starting ? "Starting in mpv" : card.note
+                busy: card.starting || card.noteBusy
                 z: 3
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width - 12, startingRow.implicitWidth + 20)
-                    height: 26
-                    radius: 13
-                    color: Theme.colors.surfaceRaised
-                    border.width: 1
-                    border.color: Theme.colors.border
-
-                    Row {
-                        id: startingRow
-                        anchors.centerIn: parent
-                        spacing: 6
-
-                        // The same turning mark the window used to show at the
-                        // bottom, so the two read as one thing moved.
-                        Rectangle {
-                            visible: card.starting || card.noteBusy
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 9
-                            height: 9
-                            radius: 2
-                            color: Theme.colors.accent
-                            RotationAnimator on rotation {
-                                running: startingWash.visible
-                                         && (card.starting || card.noteBusy)
-                                loops: Animation.Infinite
-                                from: 0
-                                to: 360
-                                duration: 1400
-                            }
-                        }
-
-                        // Done rather than going on, so a mark that stands
-                        // still in place of the one that turns.
-                        Label {
-                            textFormat: Text.PlainText
-                            visible: !card.starting && !card.noteBusy
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "\u2713"
-                            color: Theme.colors.accent
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                        }
-
-                        Label {
-                            objectName: "startingWord"
-                            textFormat: Text.PlainText
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: card.starting ? "Starting in mpv" : card.note
-                            color: Theme.colors.text
-                            font.pixelSize: 11
-                        }
-                    }
-                }
             }
 
             // Behind the channel's membership. It says so on the picture, the
