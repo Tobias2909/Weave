@@ -927,6 +927,17 @@ class Smoke:
                    [tile["key"] in read(bridge, "nowQueued")
                     for tile in read(bridge, "nowRecommended")]
                    == [False, True, False, False, False, False])
+        # Shared from its menu, it says so on the tile and on its row of the
+        # queue, and on nothing else.
+        bridge.copyLink("yt:walkrec0001")
+        settle(0.3)
+        page = find(window, "nowPlayingPage")
+        noted = {name: [read(note, "words") for note in items_named_like(page, name)
+                        if read(note, "visible")] for name in ("tileNote", "queueNote")}
+        self.check("a tile shared says so on it, and its row in the queue does too",
+                   noted == {"tileNote": ["Copied, ready to paste"],
+                             "queueNote": ["Copied, ready to paste"]}, str(noted))
+        bridge._set_card_note("", "")
         menu = find(window, "companionMenu")
         write(menu, "where", "music")
         write(menu, "key", "yt:walkrec0002")

@@ -260,6 +260,17 @@ ListView {
                 onClicked: queued.player.removeFromQueue(queuedRow.modelData.at)
             }
         }
+
+        // On the whole row, since its picture is too small for
+        // the words.
+        PictureNote {
+            objectName: "queueNote"
+            anchors.fill: parent
+            radius: parent.radius
+            words: queuedRow.modelData.key && App.cardNoteKey === queuedRow.modelData.key
+                   ? App.cardNote : ""
+            busy: App.cardNoteBusy
+        }
     }
 
     // Two rows a notch. A ListView by itself moves about sixty pixels, under

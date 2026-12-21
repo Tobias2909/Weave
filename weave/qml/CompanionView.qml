@@ -162,6 +162,7 @@ Item {
                     VideoTile {
                         width: cell.width - view.gap
                         height: cell.height - view.gap
+                        key: cell.modelData.key
                         title: cell.modelData.title
                         channel: cell.modelData.channel
                         picture: cell.modelData.picture
@@ -428,6 +429,17 @@ Item {
                             anchors.margins: -6
                             onClicked: App.companionRemove(queueRow.index)
                         }
+                    }
+
+                    // On the whole row, since its picture is too small for
+                    // the words.
+                    PictureNote {
+                        objectName: "queueNote"
+                        anchors.fill: parent
+                        radius: parent.radius
+                        words: queueRow.modelData.key && App.cardNoteKey === queueRow.modelData.key
+                               ? App.cardNote : ""
+                        busy: App.cardNoteBusy
                     }
                 }
 

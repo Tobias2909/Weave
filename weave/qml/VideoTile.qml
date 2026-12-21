@@ -7,6 +7,8 @@ import QtQuick.Controls
 Item {
     id: tile
 
+    // Which video this is, for the word about something just done to it.
+    property string key: ""
     property string title: ""
     property string channel: ""
     property string picture: ""
@@ -86,5 +88,13 @@ Item {
             font.pixelSize: 10
             font.weight: Font.DemiBold
         }
+    }
+
+    PictureNote {
+        objectName: "tileNote"
+        anchors.fill: parent
+        radius: 8
+        words: tile.key !== "" && App.cardNoteKey === tile.key ? App.cardNote : ""
+        busy: App.cardNoteBusy
     }
 }

@@ -1187,6 +1187,7 @@ Item {
                             VideoTile {
                                 width: cell.width - tileGrid.gap
                                 height: cell.height - tileGrid.gap
+                                key: cell.modelData.key
                                 title: cell.modelData.title
                                 channel: cell.modelData.channel
                                 picture: cell.modelData.picture
