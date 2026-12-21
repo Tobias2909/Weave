@@ -1194,7 +1194,7 @@ Item {
                                 queued: App.nowQueued.indexOf(cell.modelData.key) >= 0
                                 channelLeads: cell.modelData.channelId !== ""
                                 onChannelChosen: App.openChannel("yt:" + cell.modelData.channelId)
-                                onChosen: App.queueNowRecommended(cell.index, false)
+                                onChosen: App.pressNowRecommended(cell.index)
                                 onAskedFor: page.cardMenuRequested(cell.index, cell.modelData.key)
                             }
                         }

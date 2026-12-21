@@ -913,9 +913,13 @@ class Smoke:
                    abs(corner.x()) < 1 and abs(corner.y()) < 1,
                    f"at {corner.x():.0f},{corner.y():.0f}")
         held = len(audio._queue)
-        bridge.queueNowRecommended(1, False)
+        # Lit for the press, since a tile goes by the bar's switch.
+        audio.setPressAdds(True)
+        audio._idle = False
+        bridge.pressNowRecommended(1)
+        audio.setPressAdds(False)
         settle(0.3)
-        self.check("a tile pressed goes on the end of the queue",
+        self.check("a tile pressed goes on the end of the queue, told to add",
                    len(audio._queue) == held + 1
                    and audio._queue[-1]["key"] == "yt:walkrec0001",
                    f"{held} then {len(audio._queue)}")

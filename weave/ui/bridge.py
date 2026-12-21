@@ -7167,9 +7167,9 @@ class Bridge(QObject):
     def playAudio(self, video_key: str) -> None:
         """The headphone button on a video card.
 
-        With music already in the bar, the video goes on the end of its queue
-        and the music plays on. Otherwise it starts the listening: in a
-        playlist the whole list is queued, starting on the video that was
+        The same rule as a press on a song: on the end of the queue while the
+        music bar says to add, and played at once otherwise. Played in a
+        playlist, the whole list is queued, starting on the video that was
         clicked, so listening to a playlist behaves like a playlist. Anywhere
         else it is the one video, since queueing a feed of several hundred is
         not what a headphone on one card means.
@@ -7182,10 +7182,7 @@ class Bridge(QObject):
             # asked about in the same way.
             self._ask_about_the_membership(video_key, LISTEN)
             return
-        if self._audio.hasQueue:
-            track = self._as_track(row)
-            if track and self._audio.add_item(track):
-                self._set_notice("Put on the end of the queue", clear_after_s=3)
+        if self._behind_the_rest([self._as_track(row)]):
             return
         if self._view_kind == PLAYLIST:
             # A members video in the list is left out rather than reached and
@@ -7546,6 +7543,14 @@ class Bridge(QObject):
         if self._audio.add_item(song, play_next=play_next):
             self._set_notice("Playing it next" if play_next else "Put on the end of the queue",
                              clear_after_s=3)
+
+    @Slot(int)
+    def pressNowRecommended(self, index: int) -> None:
+        """A tile pressed: added while the music bar says to add, played now
+        otherwise, like any other song."""
+        song = self._recommended_song(index)
+        if song is not None and not self._behind_the_rest([song]):
+            self.playNowRecommended(index)
 
     @Slot(int)
     def playNowRecommended(self, index: int) -> None:

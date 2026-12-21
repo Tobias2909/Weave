@@ -759,6 +759,9 @@ class AQueueOfAPlaylist(unittest.TestCase):
             def __init__(self):
                 self.played = None
 
+            def press_waits(self):
+                return False
+
             def play_items(self, items, start=0):
                 self.played = ([item["key"] for item in items], start)
 
@@ -773,11 +776,10 @@ class AQueueOfAPlaylist(unittest.TestCase):
         Bridge.playAudio(bridge, "yt:ccccccccccc")
         self.assertEqual(bridge._audio.played, (["yt:aaaaaaaaaaa", "yt:ccccccccccc"], 1))
 
-        # With music already in the bar, the one video joins its queue instead.
+        # While the music bar says to add, the one video joins the queue.
         added = []
-        bridge._audio.hasQueue = True
-        bridge._audio.add_item = lambda item, play_next=False: added.append(
-            (item["key"], play_next)) or True
+        bridge._audio.press_waits = lambda: True
+        bridge._queue_track = lambda track, play_next: added.append((track["key"], play_next))
         bridge._audio.played = None
         Bridge.playAudio(bridge, "yt:ccccccccccc")
         self.assertEqual((added, bridge._audio.played), ([("yt:ccccccccccc", False)], None))

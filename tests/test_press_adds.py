@@ -98,6 +98,74 @@ class PressingASong(unittest.TestCase):
         self.assertEqual(self.queue(bridge), ["a", "b"])
 
 
+class PressingTheHeadphone(unittest.TestCase):
+    """A video heard rather than watched, which goes by the same switch. It
+    used to join the queue whatever the switch said."""
+
+    ROWS = [{"key": f"yt:{c * 11}", "title": f"Video {c}", "channelTitle": "Someone",
+             "thumbnail": "", "isLive": False, "isLocked": False,
+             "url": f"https://example.invalid/{c}"} for c in "xyz"]
+
+    def make(self, adds, kind="feed"):
+        rows = self.ROWS
+
+        class Model:
+            def row_for_key(self, key):
+                return next((row for row in rows if row["key"] == key), None)
+
+            def row_at(self, index):
+                return rows[index]
+
+            def rowCount(self):
+                return len(rows)
+
+        bridge = make(self, adds)
+        bridge._model = Model()
+        bridge._view_kind = kind
+        bridge._members_cleared = ""
+        return bridge
+
+    def queue(self, bridge):
+        return [entry["title"] for entry in bridge._audio._queue]
+
+    def test_told_to_add_it_goes_on_the_end(self):
+        for kind in ("feed", "playlist"):
+            bridge = self.make(True, kind)
+            Bridge.playAudio(bridge, "yt:" + "y" * 11)
+            self.assertEqual(self.queue(bridge), ["a", "b", "Video y"])
+            self.assertEqual(bridge._audio.track["title"], "a")
+            self.assertEqual(bridge.notices, ["Added to the queue"])
+
+    def test_otherwise_it_plays_at_once_over_what_was_playing(self):
+        bridge = self.make(False)
+        Bridge.playAudio(bridge, "yt:" + "y" * 11)
+        self.assertEqual(self.queue(bridge), ["Video y"])
+        self.assertEqual(bridge._audio.track["title"], "Video y")
+
+    def test_and_in_a_playlist_with_the_list_around_it(self):
+        bridge = self.make(False, "playlist")
+        Bridge.playAudio(bridge, "yt:" + "y" * 11)
+        self.assertEqual(self.queue(bridge), ["Video x", "Video y", "Video z"])
+        self.assertEqual(bridge._audio.track["title"], "Video y")
+
+
+class PressingARecommendedTile(unittest.TestCase):
+    def pressed(self, adds):
+        bridge = make(self, adds)
+        bridge._recommended_song = lambda index: {
+            "key": "yt:" + "z" * 11, "title": "Song z", "artist": "", "live": False,
+            "url": "https://example.invalid/z"} if index == 0 else None
+        Bridge.pressNowRecommended(bridge, 0)
+        Bridge.pressNowRecommended(bridge, 7)
+        return [entry["title"] for entry in bridge._audio._queue], bridge._audio.track["title"]
+
+    def test_it_goes_by_the_switch_too(self):
+        queue, playing_now = self.pressed(True)
+        self.assertEqual((queue, playing_now), (["a", "b", "Song z"], "a"))
+        queue, playing_now = self.pressed(False)
+        self.assertEqual((sorted(queue), playing_now), (["Song z", "a", "b"], "Song z"))
+
+
 class TheSwitch(unittest.TestCase):
     def test_it_is_remembered(self):
         from test_audio import FakeEngine
