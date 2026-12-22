@@ -265,6 +265,127 @@ class PlayRefusesAnAnnouncedVideo(unittest.TestCase):
         self.assertIsNone(bridge._queue_on_start)
 
 
+class Waits:
+    """The waiting, written down rather than done."""
+
+    def __init__(self):
+        self.key, self.begun, self.did = "", [], []
+
+    def begin(self, key, ext_id, url, title, channel, starts_at):
+        self.key = key
+        self.begun.append((key, ext_id, url, title, channel, starts_at))
+        return True
+
+    def set_start(self, starts_at):
+        self.did.append(("start", starts_at))
+
+    def go(self):
+        self.did.append("go")
+
+
+class Bells:
+    def __init__(self):
+        self.added, self.asked = [], []
+
+    def add(self, key):
+        self.added.append(key)
+
+    def isSet(self, key):
+        return key in self.added
+
+    def wait_for(self, key, ext_id):
+        self.asked.append(key)
+
+    def stop_waiting(self):
+        self.asked.append(None)
+
+
+class WaitingForItInMpv(unittest.TestCase):
+    """A press shortly before the start has mpv wait for the stream."""
+
+    KEY = "yt:aaaaaaaaaaa"
+
+    def bridge(self, starts_in, can_wait=True, here=False, adds=False):
+        bridge = make_bridge([upcoming_row(self.KEY)])
+        starts = None if starts_in is None else int(time.time()) + starts_in
+        bridge.known[self.KEY] = {"key": self.KEY, "title": "An announced stream",
+                                  "channel_title": "Orbital", "scheduled_at": starts,
+                                  "live_status": "is_upcoming"}
+        bridge._waiting, bridge._reminders = Waits(), Bells()
+        bridge._player.can_wait = can_wait
+        bridge._player.adds_instead = lambda: adds
+        bridge._plays_here = lambda _key: here
+        bridge._keep_announced = lambda _key: True
+        bridge.card_words = []
+        bridge._set_card_note = lambda key, words, **_k: bridge.card_words.append(words)
+        return bridge
+
+    def test_half_an_hour_before_it_waits_and_asks_often(self):
+        bridge = self.bridge(29 * 60)
+        bridge.play(self.KEY)
+        self.assertEqual([one[0] for one in bridge._waiting.begun], [self.KEY])
+        self.assertEqual((bridge.opened, bridge._reminders.asked), ([], [self.KEY]))
+        # The stream's own address is kept for later and never handed over now.
+        self.assertEqual(bridge._player.calls, [])
+
+    def test_earlier_the_panel_opens_as_before(self):
+        for starts_in in (31 * 60, None):
+            bridge = self.bridge(starts_in)
+            bridge.play(self.KEY)
+            self.assertEqual((bridge._waiting.begun, bridge.opened), ([], [self.KEY]))
+
+    def test_the_menu_waits_at_any_time(self):
+        bridge = self.bridge(9 * 3600)
+        bridge.waitInMpv(self.KEY)
+        self.assertEqual(len(bridge._waiting.begun), 1)
+
+    def test_an_mpv_that_cannot_be_talked_to_opens_the_panel(self):
+        for setup in ({"can_wait": False}, {"here": True}):
+            bridge = self.bridge(600, **setup)
+            bridge.play(self.KEY)
+            self.assertEqual((bridge._waiting.begun, bridge.opened), ([], [self.KEY]))
+
+    def test_an_mpv_that_queues_gets_a_reminder_instead(self):
+        bridge = self.bridge(600, adds=True)
+        bridge.play(self.KEY)
+        self.assertEqual((bridge._waiting.begun, bridge._reminders.added), ([], [self.KEY]))
+        self.assertIn("Reminder set", bridge.card_words[0])
+
+    def test_late_and_still_not_on_it_waits_as_well(self):
+        bridge = self.bridge(-120)
+        bridge.begun = True
+        bridge._ask_whether_it_is_still_live = lambda *_a, **_k: True
+        bridge.play(self.KEY)
+        self.assertEqual(bridge._waiting.begun, [])
+        bridge._pending_play = (self.KEY, "https://example/watch", "An announced stream", True)
+        bridge._on_stream_checked(self.KEY, False, True)
+        self.assertEqual((len(bridge._waiting.begun), bridge.opened), (1, []))
+
+    def test_what_is_learned_reaches_mpv(self):
+        bridge = self.bridge(600)
+        bridge.play(self.KEY)
+
+        class Db:
+            row = {"live_status": "is_upcoming", "scheduled_at": 7}
+
+            def video(self, _key):
+                return self.row
+
+        bridge._db = Db()
+        bridge._look_after_the_wait()
+        for status in ("is_live", None):
+            Db.row = {"live_status": status}
+            bridge._look_after_the_wait()
+        self.assertEqual(bridge._waiting.did, [("start", 7), "go", "go"])
+
+    def test_another_video_makes_it_a_reminder_and_closing_mpv_does_not(self):
+        for why, added in (("other", [self.KEY]), ("closed", []), ("on", [])):
+            bridge = self.bridge(600)
+            bridge._on_wait_over(self.KEY, why)
+            self.assertEqual((bridge._reminders.added, bridge._reminders.asked),
+                             (added, [None]), why)
+
+
 class AnAnnouncementWhoseTimeHasPassed(unittest.TestCase):
     """A card says what was said when it was last asked. A premiere that ran
     went on saying "Starting soon" with a video behind it that plays, and a

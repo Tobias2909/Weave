@@ -1688,8 +1688,10 @@ class Smoke:
         # play on the machine running this, after the window's queue, which is
         # there only where videos play in the window. Above them all, the
         # place videos play, drawn only where a press listens.
-        wanted = ["Play in ", "Play next", "Add to queue", "Play in ", "Hide this video",
-                  "Mark as", "Put channel in a group", "Put in a box", "Put in a music box",
+        # Waiting for a stream and the reminder come after them, and are drawn
+        # only on a stream that has not begun.
+        wanted = ["Play in ", "Play next", "Add to queue", "Play in ", "Open in mpv and wait",
+                  "Rem", "Hide this video", "Mark as", "Put channel in a group", "Put in a box", "Put in a music box",
                   "Share"]
         first = labels[:len(wanted)]
         self.check("and its entries are in the order they were asked for",
@@ -2225,7 +2227,76 @@ class Smoke:
         row = bridge._model.row_for_key("yt:smokevid005")
         self.check("and the card is not dimmed for being one",
                    row is not None and row.get("isUpcoming") is True)
+        self.reminders(bridge, window)
         bridge.closeDetail()
+        settle(0.3)
+
+    def reminders(self, bridge, window) -> None:
+        """The bell: on the card, in the top bar and in the panel, and what it
+        does when one rings."""
+        from PySide6.QtCore import QPoint, QPointF
+        from PySide6.QtTest import QTest
+
+        key = "yt:smokevid005"
+        held = bridge._reminders
+        # The clock is turned rather than waited for.
+        real_clock = held._clock
+
+        def press(item, button=Qt.MouseButton.LeftButton) -> None:
+            at = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+            QTest.mouseClick(window, button, Qt.KeyboardModifier.NoModifier,
+                             QPoint(round(at.x()), round(at.y())))
+            settle(0.4)
+
+        bells = find(window, "bellList")
+        press(find(window, "bellPress"))
+        self.check("the bell opens its list with nothing in it, saying how to add one",
+                   read(bells, "visible") and read(find(window, "bellListEmpty"), "visible"))
+        press(find(window, "bellPress"))
+        self.check("and the bell closes it again", not read(bells, "visible"))
+
+        grid = find(window, "grid")
+        on_card = [item for item in items_named_like(read(grid, "contentItem"), "cardBell")
+                   if read(item, "visible")]
+        self.check("only the announced stream has a bell on its card", len(on_card) == 1,
+                   f"{len(on_card)} of them")
+        press(on_card[0])
+        self.check("a press on it sets a reminder", held.isSet(key))
+        self.check("and opens nothing else", read(bridge, "startingKey") == "")
+        self.check("the panel says it is set",
+                   read(find(window, "detailReminder"), "text") == "Reminder set")
+        self.check("and the bar counts it", read(find(window, "bellCount"), "visible"))
+
+        start = held._db.reminders()[0]["starts_at"]
+        held._clock = lambda: start - 200
+        held._look()
+        settle(0.5)
+        self.check("when it rings the list opens by itself", read(bells, "visible"))
+        self.check("and the desktop is told",
+                   NOTIFIED[-1:] == [(key, "Starts in 3 minutes")], str(NOTIFIED[-1:]))
+        cards = [item for item in read(find(window, "bellCards"), "contentItem").childItems()
+                 if read(item, "objectName") == "bellCard"]
+        self.check("with the stream marked", len(cards) == 1 and read(cards[0], "ringing"))
+        self.check("and its seconds counted",
+                   read(item_named(cards[0], "bellCardCountdown"), "text") == "3:20",
+                   str(read(item_named(cards[0], "bellCardCountdown"), "text")))
+        press(cards[0], Qt.MouseButton.RightButton)
+        menu = find(window, "videoMenu")
+        self.check("a right click on it opens the menu every card has", read(menu, "visible"))
+        self.check("which offers to remove the reminder",
+                   read(find(window, "reminderEntry"), "text") == "Remove the reminder")
+        press(find(window, "copyLinkEntry"))
+        self.check("sharing from there says so on the small card, in the list still open",
+                   read(bells, "visible")
+                   and read(item_named(cards[0], "bellCardNote"), "words") == "Copied",
+                   str(read(item_named(cards[0], "bellCardNote"), "words")))
+        press(item_named(cards[0], "bellCardGotIt"))
+        self.check("Got it stops the ringing and the card stays",
+                   not held.ringing and held.isSet(key) and read(bells, "visible"))
+        press(item_named(cards[0], "bellCardRemove"))
+        self.check("and its cross takes it out", not held.isSet(key))
+        held._clock = real_clock
+        bells.close()
         settle(0.3)
 
     def chapters(self, bridge, window) -> None:

@@ -249,6 +249,19 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
 
+            // The bell of its card, in words, since there is room for them.
+            FlatButton {
+                objectName: "detailReminder"
+                readonly property string key: App.detail.key ? App.detail.key : ""
+                // Asked again whenever the reminders change.
+                readonly property bool isSet: Reminders.count > 0 && Reminders.isSet(key)
+                visible: App.detail.isUpcoming === true || isSet
+                accent: isSet
+                text: isSet ? "Reminder set" : "Remind me"
+                hint: isSet ? "Press to remove it" : ""
+                onClicked: Reminders.toggle(key)
+            }
+
             // What was written under the video, which the call that brings the
             // comments carries whole, so it costs nothing of its own. Three
             // lines at rest and all of it when asked, the way YouTube shows it,

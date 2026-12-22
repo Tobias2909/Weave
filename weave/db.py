@@ -1984,9 +1984,11 @@ class Database:
         began: a premiere that ran stayed "Starting soon" on its card for
         weeks, opened as nothing, and its card never said otherwise.
 
-        One request each, so a few are handed out a round. One with a reminder
-        set comes before everything, since somebody asked to be told. Those due
-        in the last day come next, since that is when they are waited for.
+        One request each, so a few are handed out a round. Those due in the
+        last day come first, since that is when somebody is waiting for one,
+        and among them the ones with a reminder, whose alarm is waiting too. A
+        day is as long as that lasts: a waiting room nobody ever opened would
+        otherwise take a place in every round for good.
         The rest are picked at random rather than newest first: a few waiting
         rooms that never get a time are asked about every round, and in a
         fixed order they took every place and nothing behind them was ever
@@ -1996,11 +1998,12 @@ class Database:
         return list(self.conn.execute(
             "SELECT key, ext_id FROM videos "
             "WHERE live_status='is_upcoming' "
-            "AND (members_only=0 OR key IN (SELECT video_key FROM reminders)) "
-            "AND (scheduled_at IS NULL OR scheduled_at <= ?) "
-            "ORDER BY key IN (SELECT video_key FROM reminders) DESC, "
-            "  (scheduled_at IS NOT NULL AND scheduled_at > ?) DESC, RANDOM() "
-            "LIMIT ?", (now, now - 86400, limit)))
+            "AND (members_only=0 OR (scheduled_at > :day "
+            "     AND key IN (SELECT video_key FROM reminders))) "
+            "AND (scheduled_at IS NULL OR scheduled_at <= :now) "
+            "ORDER BY (scheduled_at IS NOT NULL AND scheduled_at > :day) DESC, "
+            "  key IN (SELECT video_key FROM reminders) DESC, RANDOM() "
+            "LIMIT :limit", {"now": now, "day": now - 86400, "limit": limit}))
 
     def live_youtube(self, limit: int = 12) -> list[sqlite3.Row]:
         return list(self.conn.execute(

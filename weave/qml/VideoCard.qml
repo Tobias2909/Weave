@@ -24,6 +24,8 @@ Rectangle {
     property bool isUpcoming: false
     property bool canListen: true
     property string scheduledText: ""
+    // Whether Weave rings before it starts.
+    property bool reminderSet: false
     // Where an announced stream begins, on the reader's own clock. It takes
     // the place of the age, which for one of these is the day somebody put the
     // announcement up and answers nothing anybody asked.
@@ -44,6 +46,7 @@ Rectangle {
     signal channelRequested()
     signal menuRequested()
     signal listenRequested()
+    signal reminderRequested()
 
     radius: 8
     color: hover.hovered ? Theme.colors.surfaceRaised : Theme.colors.surface
@@ -173,7 +176,9 @@ Rectangle {
             // and not at all where a plain press already means listening,
             // since then it offers nothing the card does not already do.
             Rectangle {
-                visible: hover.hovered && card.canListen
+                // Nor on a stream that has not begun, where there is nothing
+                // to hear yet and the bell has the corner.
+                visible: hover.hovered && card.canListen && !card.isUpcoming
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 6
@@ -196,6 +201,35 @@ Rectangle {
                     anchors.centerIn: parent
                     text: "🎧"
                     font.pixelSize: 13
+                }
+            }
+
+            // Ring before it starts. There without the pointer, unlike the
+            // headphone, since a set one has something to say.
+            Rectangle {
+                objectName: "cardBell"
+                visible: card.isUpcoming
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                width: 28
+                height: 28
+                radius: 14
+                color: card.reminderSet || bellHover.hovered ? Theme.colors.accent
+                                                             : Theme.colors.badgeBackground
+
+                HoverHandler { id: bellHover }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: card.reminderRequested()
+                }
+
+                PlaceIcon {
+                    anchors.centerIn: parent
+                    name: "bell"
+                    size: 16
+                    filled: card.reminderSet
+                    colour: Theme.colors.badgeText
                 }
             }
 

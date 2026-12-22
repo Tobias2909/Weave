@@ -179,6 +179,9 @@ ApplicationWindow {
     property string menuKey: ""
     property string menuChannelKey: ""
     property bool menuWatched: false
+    // A stream that has not begun, and one a reminder is set on.
+    property bool menuAnnounced: false
+    property bool menuReminded: false
 
     // The menu of a card, from the card itself or from the picture of what is
     // playing in the panel, which is the same video.
@@ -186,6 +189,8 @@ ApplicationWindow {
         root.menuKey = key
         root.menuChannelKey = channelKey
         root.menuWatched = watched
+        root.menuAnnounced = App.isAnnounced(key)
+        root.menuReminded = Reminders.isSet(key)
         cardMusicBoxMenu.holding = App.cardSongBoxes(key)
         cardVideoBoxMenu.holding = App.boxesHolding(key)
         cardGroupMenu.holding = App.groupsHolding(channelKey)
@@ -567,7 +572,7 @@ ApplicationWindow {
                     textFormat: Text.PlainText
                     // First to go. The name is decoration, and the task
                     // switcher says it anyway.
-                    visible: root.width >= 975
+                    visible: root.width >= 1013
                     text: "Weave"
                     color: Theme.colors.text
                     font.pixelSize: 18
@@ -676,7 +681,7 @@ ApplicationWindow {
                     // Second to go, and the one thing here allowed to be
                     // narrower than its text, so it is down to a sliver of a
                     // line by the time it goes at all.
-                    visible: root.width >= 905
+                    visible: root.width >= 943
                     // News rather than a fact about the window, so it goes
                     // once it has been read. It used to sit there for the
                     // whole evening saying how many channels are followed,
@@ -716,7 +721,7 @@ ApplicationWindow {
                 Switch {
                     objectName: "hideWatched"
                     // Third to go.
-                    visible: root.width >= 875
+                    visible: root.width >= 913
                     text: "Hide watched"
                     checked: App.hideWatched
                     onToggled: App.setHideWatched(checked)
@@ -741,7 +746,7 @@ ApplicationWindow {
                 BusyWord {
                     objectName: "viewActionReading"
                     text: App.viewKind === "playlist" && !viewBar.onPlaylist
-                          && root.width >= 530 ? App.pageReading : ""
+                          && root.width >= 568 ? App.pageReading : ""
                 }
 
                 // And while it is not being read, when it was and when opening
@@ -751,7 +756,7 @@ ApplicationWindow {
                     objectName: "viewActionReadAt"
                     textFormat: Text.PlainText
                     visible: App.viewKind === "playlist" && !viewBar.onPlaylist
-                             && root.width >= 530 && App.pageReading === "" && text !== ""
+                             && root.width >= 568 && App.pageReading === "" && text !== ""
                     text: App.playlistReadText
                     color: Theme.colors.textMuted
                     font.pixelSize: 12
@@ -770,12 +775,82 @@ ApplicationWindow {
                     objectName: "viewAction"
                     // Fourth to go, and only below the narrowest window
                     // anyone can drag to.
-                    visible: root.viewActionText !== "" && root.width >= 530
+                    visible: root.viewActionText !== "" && root.width >= 568
                     text: root.viewActionText
                     onClicked: root.doViewAction()
                 }
 
+                // The reminders, always here with or without one set, so what
+                // stands beside it never moves.
+                Item {
+                    id: bell
+                    objectName: "bell"
+                    implicitWidth: 28
+                    implicitHeight: 28
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 6
+                        color: bellList.visible ? Theme.wash(Theme.colors.accent, 0.34)
+                               : bellHover.hovered ? Theme.wash(Theme.colors.accent, 0.20)
+                               : "transparent"
+                    }
+                    PlaceIcon {
+                        anchors.centerIn: parent
+                        name: "bell"
+                        size: 19
+                        filled: Reminders.count > 0
+                        colour: Reminders.count > 0 ? Theme.colors.accent
+                                                    : Theme.colors.textMuted
+                    }
+                    Rectangle {
+                        objectName: "bellCount"
+                        visible: Reminders.count > 0
+                        x: 15
+                        y: -3
+                        width: Math.max(15, howMany.implicitWidth + 8)
+                        height: 15
+                        radius: 7.5
+                        color: Theme.colors.accent
+                        border.width: 1
+                        border.color: Theme.colors.surface
+
+                        Text {
+                            id: howMany
+                            textFormat: Text.PlainText
+                            anchors.centerIn: parent
+                            text: Reminders.count
+                            color: Theme.colors.badgeText
+                            font.pixelSize: 9
+                            font.bold: true
+                        }
+                    }
+                    HoverHandler { id: bellHover }
+                    MouseArea {
+                        objectName: "bellPress"
+                        anchors.fill: parent
+                        onClicked: bellList.visible ? bellList.close() : bellList.open()
+                    }
+
+                    BellList {
+                        id: bellList
+                        y: bell.height + 10
+                        // Its right edge under that of Refresh, the end of the
+                        // row.
+                        x: refreshButton.x + refreshButton.width - bell.x - width
+                        // Pressing the one that rings answers it as well.
+                        onPlayRequested: (key) => {
+                            bellList.close()
+                            Reminders.gotIt(key)
+                            App.watchCard(key)
+                        }
+                        onMenuRequested: (key, channelKey) => root.askAboutCard(
+                            key, channelKey, App.isWatched(key))
+                    }
+                }
+
                 FlatButton {
+                    id: refreshButton
                     objectName: "refresh"
                     // The one thing in the row that never goes.
                     text: App.busy ? "Refreshing" : "Refresh"
@@ -1722,6 +1797,36 @@ ApplicationWindow {
         enabled: App.viewKind === "watching" && !root.typingSomewhere
         onActivated: Video.toggleMute()
     }
+    // A reminder that rings opens its list by itself. Not over a video that
+    // fills the screen: the desktop says it there, and the list is waiting
+    // when the screen is left. The window is never pulled to the front.
+    property bool bellWaiting: false
+    function showBell() {
+        if (root.visibility === Window.FullScreen) {
+            root.bellWaiting = true
+            return
+        }
+        root.bellWaiting = false
+        bellList.open()
+        bellList.showFirst()
+    }
+    onVisibilityChanged: if (root.bellWaiting && visibility !== Window.FullScreen) root.showBell()
+    Connections {
+        target: Reminders
+        function onRang() { root.showBell() }
+        // Answered from the desktop, and then there is nothing left to show
+        // for it once the screen is left.
+        function onChanged() { if (!Reminders.ringing) root.bellWaiting = false }
+    }
+    // The list stays while a menu opened from it is up, and a moment longer,
+    // since the press that closes the menu is a press outside the list too.
+    Binding { target: bellList; property: "menuOpen"; value: videoMenu.visible || bellHeld.running }
+    Timer { id: bellHeld; interval: 250 }
+    Connections {
+        target: videoMenu
+        function onVisibleChanged() { if (!videoMenu.visible) bellHeld.restart() }
+    }
+
     Shortcut {
         sequence: "N"
         enabled: App.viewKind === "watching" && !root.typingSomewhere
@@ -2471,7 +2576,11 @@ ApplicationWindow {
                 note: App.cardNoteKey === model.key ? App.cardNote : ""
                 noteBusy: App.cardNoteKey === model.key && App.cardNoteBusy
                 onPlayRequested: App.play(model.key)
+                // Asked again whenever the reminders change.
+                reminderSet: model.isUpcoming && Reminders.count > 0
+                             && Reminders.isSet(model.key)
                 onListenRequested: App.playAudio(model.key)
+                onReminderRequested: Reminders.toggle(model.key)
                 onChannelRequested: App.openChannel(model.channelKey)
                 onMenuRequested: root.askAboutCard(model.key, model.channelKey,
                                                    model.watched)
@@ -2998,6 +3107,20 @@ ApplicationWindow {
             visible: !App.videosInWeave || App.mpvFound
             text: App.videosInWeave ? "Play in mpv" : "Play in Weave"
             onTriggered: { App.playElsewhere(root.menuKey); videoMenu.dismiss() }
+        }
+        ThemedMenuItem {
+            objectName: "waitEntry"
+            // At any time, unlike a plain press, which only does it shortly
+            // before the start.
+            visible: root.menuAnnounced && App.mpvWaits
+            text: "Open in mpv and wait"
+            onTriggered: { App.waitInMpv(root.menuKey); videoMenu.dismiss() }
+        }
+        ThemedMenuItem {
+            objectName: "reminderEntry"
+            visible: root.menuAnnounced || root.menuReminded
+            text: root.menuReminded ? "Remove the reminder" : "Remind me before it starts"
+            onTriggered: { Reminders.toggle(root.menuKey); videoMenu.dismiss() }
         }
         ThemedMenuItem {
             objectName: "hideVideoEntry"

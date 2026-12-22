@@ -4,10 +4,11 @@ The clock is turned by hand here, YouTube is a list of answers, and the
 desktop and the sound only write down what was asked of them.
 """
 
+import time
 import unittest
 from unittest import mock
 
-from PySide6.QtCore import QCoreApplication, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
 
 from weave import poller, reminders
 from weave.config import Config
@@ -108,6 +109,7 @@ class Case(unittest.TestCase):
                                     status == "upcoming", ordinary=status == "ordinary")
         with mock.patch.object(poller.livecheck, "check", return_value=state):
             worker.work()
+        self.made._check_done()
 
     def rows(self):
         return {row["key"]: row for row in self.made.model.rows()}
@@ -213,6 +215,24 @@ class WhenItIsReallyOn(Case):
         self.turn_to(self.now + 6)
         self.assertNotIn(f"live {KEY}", self.notifier.up)
 
+    def test_one_set_late_and_waited_for_in_mpv_does_not_ring_over_the_stream(self):
+        self.announce(starts=NOON + 3 * MIN)
+        self.made.toggle(KEY)
+        self.made.watching = lambda key: key == KEY
+        self.db.set_live_state(KEY, 900, True)
+        self.turn_to(NOON + 3 * MIN)
+        self.assertEqual((self.chime.rung, self.notifier.said, self.made.ringing), (0, [], False))
+        self.assertTrue(self.made.isSet(KEY))
+
+    def test_an_alarm_nobody_answered_goes_quiet_once_it_is_watched(self):
+        self.announce()
+        self.made.toggle(KEY)
+        self.turn_to(NOON + 2 * HOUR - 5 * MIN)
+        self.made.watching = lambda key: key == KEY
+        self.db.set_live_state(KEY, 900, True)
+        self.turn_to(self.now + 6)
+        self.assertEqual((self.made.ringing, self.notifier.up), (False, {}))
+
     def test_an_alarm_still_up_changes_its_words_instead(self):
         self.announce()
         self.made.toggle(KEY)
@@ -281,6 +301,7 @@ class WhenTheStartMoves(Case):
         self.announce()
         self.made.toggle(KEY)
         self.launched.pop().crashed.emit("ValueError: nobody expected this")
+        self.made._check_done()
         self.turn_to(NOON + 30 * MIN)
         self.assertEqual(self.launched, [])
 
@@ -291,6 +312,8 @@ class WhenTheStartMoves(Case):
         with mock.patch.object(poller.livecheck, "check",
                                side_effect=livecheck.LiveCheckError("503")):
             worker.work()
+        self.made._check_done()
+        self.turn_to(NOON + 30)
         self.assertEqual(self.launched, [])
         self.turn_to(NOON + 2 * HOUR - 5 * MIN)
         self.assertEqual(self.chime.rung, 1)
@@ -358,6 +381,45 @@ class NoKnownStart(Case):
         self.assertEqual((self.made.count, self.launched), (0, []))
 
 
+class OnlyInAList(Case):
+    """A suggestion and a search result are gone with the list they came in,
+    so one with a reminder is stored first."""
+
+    def bridge(self):
+        from weave.ui.bridge import Bridge
+
+        bridge = Bridge.__new__(Bridge)
+        bridge._db, bridge._web_results, bridge._mpv_met = self.db, [], None
+        return bridge
+
+    def listed(self, status="is_upcoming"):
+        self.db.conn.execute(
+            "INSERT INTO cached_videos(kind, ext_id, title, channel_name, channel_ext_id, "
+            "position, seen_at, live_status, scheduled_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            ("recommended", "sssssssssss", "Somebody new", "New", "UCbbbbbbbbbbbbbbbbbbbbbb",
+             0, NOON, status, NOON + 5 * HOUR))
+        self.db.conn.commit()
+        return "yt:sssssssssss"
+
+    def test_it_is_stored_with_its_start_and_its_channel_not_followed(self):
+        key = self.listed()
+        self.made.keep = self.bridge()._keep_announced
+        self.made.toggle(key)
+        self.assertTrue(self.made.isSet(key))
+        self.assertEqual(self.rows()[key]["channelTitle"], "New")
+        self.assertNotIn(key, [row["key"] for row in self.db.feed(limit=50)])
+
+    def test_a_list_that_knows_more_than_what_is_stored_is_believed(self):
+        key = self.listed()
+        self.db.upsert_videos([VideoRow("youtube", "sssssssssss", CHANNEL, "Somebody new",
+                                        published_at=NOON)])
+        self.assertTrue(self.bridge()._keep_announced(key))
+        self.assertEqual(self.db.video(key)["live_status"], "is_upcoming")
+
+    def test_an_ordinary_video_is_not_kept(self):
+        self.assertFalse(self.bridge()._keep_announced(self.listed(status=None)))
+
+
 class AskingYouTube(Case):
     def asked_at(self, starts, waited=False, lead=5 * MIN, until=None, checked=None):
         """Every minute of the clock at which a question goes out."""
@@ -395,11 +457,54 @@ class AskingYouTube(Case):
     def test_the_live_round_asks_about_these_first(self):
         for number in range(6):
             self.announce(f"yt:late{number:07d}", NOON - HOUR)
-        self.announce(KEY, NOON - 3 * DAY)
-        self.db.set_reminder(KEY, NOON - 3 * DAY, NOON - 4 * DAY)
+        self.announce(KEY, NOON - 5 * HOUR)
+        self.db.set_members_only(KEY)
+        self.db.set_reminder(KEY, NOON - 5 * HOUR, NOON - DAY)
         for _ in range(10):
             rows = self.db.announcements_to_ask(3, now=NOON)
             self.assertEqual((rows[0]["key"], len(rows)), (KEY, 3))
+
+    def test_one_that_never_began_loses_its_place_after_a_day(self):
+        for number in range(6):
+            self.announce(f"yt:late{number:07d}", NOON - HOUR)
+        self.announce(KEY, NOON - 3 * DAY)
+        self.db.set_reminder(KEY, NOON - 3 * DAY, NOON - 4 * DAY)
+        for _ in range(10):
+            self.assertNotIn(KEY, [row["key"] for row in self.db.announcements_to_ask(3, now=NOON)])
+
+    def test_one_nobody_stored_cannot_be_set(self):
+        self.assertFalse(self.db.set_reminder("yt:nobodyknows", NOON))
+
+    def test_one_after_another_through_the_window_that_deletes_them(self):
+        """The bridge deletes a worker once it has finished, and asking the
+        deleted one whether it still ran took the clock down with it."""
+        from weave.ui.bridge import Bridge
+
+        bridge = Bridge.__new__(Bridge)
+        QObject.__init__(bridge)
+        bridge._threads, bridge._stopping, bridge._source_details = set(), False, []
+        self.launch = bridge._launch
+        self.made = self.make()
+        starts = NOON + 10 * MIN
+        self.announce(starts=starts)
+        state = livecheck.LiveState("aaaaaaaaaaa", None, False, starts, True)
+        with mock.patch.object(poller.livecheck, "check", return_value=state) as asked:
+            self.made.toggle(KEY)
+            for round_ in (1, 2):
+                self.assertTrue(self.until(lambda: self.made._check is None))
+                self.assertEqual(asked.call_count, round_)
+                self.now = starts - 5 * MIN - 30
+                self.made._look()
+        self.assertTrue(self.until(lambda: not bridge._threads))
+
+    @staticmethod
+    def until(answer, seconds=5):
+        ends = time.monotonic() + seconds
+        while not answer() and time.monotonic() < ends:
+            _app.processEvents()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            time.sleep(0.005)
+        return answer()
 
     def test_nothing_is_started_on_the_way_out(self):
         self.announce()

@@ -34,6 +34,10 @@ from ..config import MOVING_ON, Config
 
 WRAPPER_NAME = "mpv-ff2mpv-single.sh"
 DEFAULT_SOCKET = "mpv-ff2mpv.sock"
+# In the name of the picture mpv is given to wait for a stream in.
+WAITING_MARK = "weave-waiting-"
+# There while the wrapper queues what it is handed.
+QUEUE_FLAG = "mpv-ff2mpv.queue"
 
 
 # Property ids used with observe_property. Any stable integers would do.
@@ -403,6 +407,11 @@ class _IpcWatcher(QThread):
         if not isinstance(path, str):
             self._key = None
             return
+        if WAITING_MARK in path:
+            # The picture a stream is waited for in. mpv plays it for a moment
+            # before it is held, MEASURED, and that is nothing for the music to
+            # make room for: it goes on until the stream itself is there.
+            self._moving_said = True
         with self._hint_lock:
             hint = self._twitch_hint
             self._live_current = self._pending_live
@@ -757,6 +766,34 @@ class Player(QObject):
         at `before`, the end when that is the length of the list."""
         return self._tell(lambda sock: self._say(sock, "playlist-move", int(index),
                                                      int(before)))
+
+    @property
+    def socket_path(self) -> Path:
+        return resolve_socket(self._cfg)
+
+    @property
+    def can_wait(self) -> bool:
+        """Whether mpv can be handed something and talked to about it. A plain
+        mpv opens no socket, so what it shows could never be changed."""
+        if not self._command:
+            return False
+        named = str(self._cfg.ipc_socket or "auto") != "auto"
+        return named or Path(self._command[0]).name == WRAPPER_NAME
+
+    def adds_instead(self) -> bool:
+        """Whether a video handed over now is put beside or behind the one
+        playing rather than in its place. Two modes of the mpv setup the
+        wrapper belongs to do that, and it says so in two places."""
+        if (paths.runtime_dir() / QUEUE_FLAG).exists():
+            return True
+        said: list = []
+        self._tell(lambda sock: said.append(_ask(sock, "user-data/pov_sync/adding")))
+        return said == [True]
+
+    def expect(self, live: bool) -> None:
+        """What comes next was put on by a hand other than `play`."""
+        self._watcher.set_twitch_hint(None)
+        self._watcher.set_live_hint(live)
 
     def play(self, url: str, twitch_login: str | None = None, live: bool = False) -> bool:
         if not self._command:

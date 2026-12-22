@@ -524,6 +524,18 @@ class TheVideoAboutToPlay(unittest.TestCase):
             self.feed("time-pos", pos)
         self.assertEqual(self.moving, ["yt:aaaaaaaaaaa"])
 
+    def test_the_picture_a_stream_is_waited_for_in_is_not_a_video(self):
+        """mpv plays it for a moment before it is held. The music goes on
+        until the stream itself has taken its place."""
+        self.feed("path", "edl://!no_chapters;%38%/run/user/0/weave-waiting-ccccccccccc.png,0,86400")
+        self.watcher._handle({"event": "file-loaded"})
+        for pos in (0.0, 0.5):
+            self.feed("time-pos", pos)
+        self.assertEqual(self.moving, [])
+        self.feed("path", YT)
+        self.watcher._handle({"event": "file-loaded"})
+        self.assertEqual(self.moving, ["yt:aaaaaaaaaaa"])
+
     def test_one_already_playing_when_the_watcher_arrives_is_still_seen(self):
         """Connecting to a player that is well into a file sees no opening,
         only the position moving."""

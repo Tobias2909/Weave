@@ -326,6 +326,70 @@ Item {
                     }
                 }
 
+                // ---- reminders -----------------------------------------------
+                Rectangle {
+                    objectName: "remindersCard"
+                    width: body.width
+                    height: remindersBody.height + 28
+                    radius: 6
+                    color: Theme.colors.surface
+                    border.width: 1
+                    border.color: Theme.colors.border
+
+                    Column {
+                        id: remindersBody
+                        x: 14
+                        y: 14
+                        width: parent.width - 28
+                        spacing: 10
+
+                        Label {
+                            textFormat: Text.PlainText
+                            text: "Reminders"
+                            color: Theme.colors.text
+                            font.pixelSize: 15
+                            font.weight: Font.DemiBold
+                        }
+
+                        Row {
+                            spacing: 8
+
+                            Label {
+                                textFormat: Text.PlainText
+                                width: view.wordWidth
+                                height: 28
+                                text: "Ring"
+                                color: Theme.colors.textMuted
+                                font.pixelSize: 12
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Repeater {
+                                model: Reminders.leads
+
+                                FlatButton {
+                                    required property var modelData
+                                    objectName: "reminderLead_" + modelData.value
+                                    text: modelData.label
+                                    accent: Reminders.leadMinutes === modelData.value
+                                    onClicked: Reminders.setLead(modelData.value)
+                                }
+                            }
+                        }
+
+                        Label {
+                            textFormat: Text.PlainText
+                            width: parent.width
+                            text: "For the bell on an announced stream. It rings once, here and "
+                                  + "as a notification that stays until you press Got it, and "
+                                  + "only while Weave is open."
+                            color: Theme.colors.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
                 // ---- appearance ---------------------------------------------
                 Rectangle {
                     width: body.width

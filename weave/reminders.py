@@ -119,7 +119,7 @@ def countdown(starts_at: int, now: int) -> str:
 
 
 def lead_words(lead_min: int) -> str:
-    return f"{lead_min} minutes before" if lead_min else "When it starts"
+    return f"{lead_min} min before" if lead_min else "At the start"
 
 
 class Reminders(QObject):
@@ -138,6 +138,8 @@ class Reminders(QObject):
     # The stream something was just learned about, so whoever shows it reads
     # it again.
     learned = Signal(str)
+    # A stream was taken down before it began, reminder or not.
+    calledOff = Signal(str)
 
     def __init__(self, db, cfg, launch: Callable, notifier=None, chime=None,
                  parent: QObject | None = None, clock: Callable[[], float] = time.time) -> None:
@@ -188,9 +190,8 @@ class Reminders(QObject):
         return lead if lead in LEADS else LEAD_MIN
 
     leadMinutes = Property(int, _get_lead, notify=leadChanged)
-    leadText = Property(str, lambda self: lead_words(self._get_lead()), notify=leadChanged)
     leads = Property("QVariantList", lambda _self: [
-        {"value": str(one), "label": lead_words(one)} for one in LEADS], constant=True)
+        {"value": one, "label": lead_words(one)} for one in LEADS], constant=True)
 
     @Slot(int)
     def setLead(self, minutes: int) -> None:
@@ -349,7 +350,17 @@ class Reminders(QObject):
                     self._notifier.hide(key)
             self._db.note_reminder(key, **said)
             row.update(said)
-        if should_ring(row, now, lead_s):
+        if row["live_status"] == "is_live" and not row["told_at"] and self.watching(key):
+            # In front of it already, or in front of an mpv that is putting it
+            # on right now. Nothing is left to be told, least of all with an
+            # alarm over the stream's own sound.
+            self._db.note_reminder(key, told_at=now, rang_at=row["rang_at"] or now,
+                                   seen_at=row["seen_at"] or now)
+            if self._chime is not None:
+                self._chime.stop()
+            if self._notifier is not None:
+                self._notifier.hide(key)
+        elif should_ring(row, now, lead_s):
             self._ring(row, now)
         elif row["live_status"] == "is_live" and not row["told_at"]:
             self._say_live(row, now)
@@ -368,11 +379,9 @@ class Reminders(QObject):
 
     def _say_live(self, row: dict, now: int) -> None:
         """The quiet word that it has really begun, which is not always when
-        it was due. Nobody watching it already needs to hear it."""
+        it was due."""
         key = row["video_key"]
         self._db.note_reminder(key, told_at=now)
-        if self.watching(key):
-            return
         if self._notifier is not None:
             if self._rings(row):
                 # Still up from the alarm, so that one changes its words.
@@ -401,7 +410,7 @@ class Reminders(QObject):
     # ---- asking YouTube ------------------------------------------------------
 
     def _ask(self, now: int, lead_s: int) -> None:
-        if self._check is not None and self._check.isRunning():
+        if self._check is not None:
             return
         streams = {key: key.split(":", 1)[1] for key in sorted(self._asking)}
         for row in self._rows:
@@ -424,8 +433,15 @@ class Reminders(QObject):
         # started again at every look.
         self._check.crashed.connect(
             lambda _why, asked=tuple(streams): [self._on_answered(one, False) for one in asked])
+        # Let go of here rather than asked whether it still runs: whoever
+        # launches it deletes it once it has finished.
+        self._check.finished.connect(self._check_done, Qt.ConnectionType.QueuedConnection)
         if not self._launch(self._check):
             self._check = None
+
+    @Slot()
+    def _check_done(self) -> None:
+        self._check = None
 
     def _on_answered(self, key: str, answered: bool) -> None:
         """Asked, and written down whatever came of it, so a request that
@@ -456,13 +472,16 @@ class Reminders(QObject):
                                False)
 
     def _on_called_off(self, key: str) -> None:
+        if self._waited is not None and self._waited[0] == key:
+            # There is nothing more to ask about it.
+            self._waited = None
         if key in self._asking:
             self._asking.discard(key)
             self.cardNote.emit(key, "It was called off", False)
         row = next((one for one in self._rows if one["video_key"] == key), None)
         if row is not None:
             self._called_off(row)
-        self.learned.emit(key)
+        self.calledOff.emit(key)
         self._look()
 
     # ---- closing ---------------------------------------------------------------
