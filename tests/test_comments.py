@@ -132,5 +132,38 @@ class WhatTheVideoSaysAboutItself(unittest.TestCase):
         self.assertFalse(parse_details({"live_status": "was_live"}).live)
 
 
+class AStreamThatHasNotBegun(unittest.TestCase):
+    """It has nothing to play, which failed the whole call, and the top bar
+    said the comments could not be loaded while mpv waited for the start."""
+
+    def command(self, **more):
+        import json
+        from pathlib import Path
+        from unittest import mock
+
+        from weave.config import Config
+
+        sent = []
+
+        def run(command, *_a, **_k):
+            sent.extend(command)
+            out = Path(command[command.index("-o") + 1]).parent
+            (out / "aaaaaaaaaaa.info.json").write_text(json.dumps(
+                {"live_status": "is_upcoming", "description": "What it will be."}))
+
+        with mock.patch.object(comments.ytdlp, "run", run), \
+                mock.patch.object(comments, "cookie_args", lambda _cfg: []):
+            _threads, details = comments.fetch(
+                Config(raw={}), "https://www.youtube.com/watch?v=aaaaaaaaaaa", **more)
+        self.assertEqual(details.description, "What it will be.")
+        return sent
+
+    def test_it_is_read_without_anything_to_play(self):
+        self.assertIn("--ignore-no-formats-error", self.command(announced=True))
+
+    def test_any_other_video_still_says_why_it_was_refused(self):
+        self.assertNotIn("--ignore-no-formats-error", self.command())
+
+
 if __name__ == "__main__":
     unittest.main()

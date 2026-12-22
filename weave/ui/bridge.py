@@ -1444,8 +1444,10 @@ class Bridge(QObject):
             "watchingCount": int(row.get("live_viewers") or 0)
                              if row["live_status"] == "is_live" else 0,
             # The panel is where somebody deciding whether to be there looks,
-            # so it says the hour rather than how long there is to wait.
-            "startsText": fmt.start_time_text(self._extra(row, "scheduled_at")),
+            # so it says the hour rather than how long there is to wait. Not
+            # once it is on, since the time stays stored.
+            "startsText": fmt.start_time_text(self._extra(row, "scheduled_at"))
+                          if row["live_status"] == "is_upcoming" else "",
         }
 
     def _keep_extra(self, key: str, extra: dict) -> None:
@@ -7850,9 +7852,11 @@ class Bridge(QObject):
             self._detail.wait(3000)
         self._detail_loading = True
         self.detailChanged.emit()
+        row = self._video_for_detail(key) or {}
         self._detail = DetailFetcher(self._db, self._cfg, key, ext_id,
                                      ids.watch_url("youtube", ext_id),
-                                     self._detail_threads, self)
+                                     self._detail_threads, self,
+                                     announced=row.get("live_status") == "is_upcoming")
         self._detail.votes.connect(self._on_votes)
         self._detail.comments.connect(self._on_comments)
         self._detail.failed.connect(self._on_detail_failed)

@@ -2087,7 +2087,8 @@ class DetailFetcher(Worker):
     failed = Signal(str, str)
 
     def __init__(self, db: Database, cfg: Config, video_key: str, ext_id: str,
-                 url: str, threads: int = 5, parent: QObject | None = None) -> None:
+                 url: str, threads: int = 5, parent: QObject | None = None,
+                 announced: bool = False) -> None:
         super().__init__(parent)
         self._db = db
         self._cfg = cfg
@@ -2095,6 +2096,8 @@ class DetailFetcher(Worker):
         self._ext_id = ext_id
         self._url = url
         self._threads = threads
+        # A stream that has not begun yet.
+        self._announced = announced
         self._throttle = self._throttle_for(cfg, 2)
 
     def work(self) -> None:
@@ -2123,7 +2126,8 @@ class DetailFetcher(Worker):
         _spend(self._db, self._cfg, PLAYER)
         try:
             threads, details = comment_source.fetch(self._cfg, self._url, self._threads,
-                                                    self._throttle, self._cancel)
+                                                    self._throttle, self._cancel,
+                                                    announced=self._announced)
         except ProcessCancelled:
             return
         except comment_source.CommentsError as exc:
@@ -2134,7 +2138,9 @@ class DetailFetcher(Worker):
         # the publish date, which no cheap listing does. So they come along
         # rather than costing a second request.
         self.comments.emit(self._key, [self._as_map(thread) for thread in threads], {
-            "views": details.views, "likes": details.likes,
+            # An announcement answers with no views, which would still be said
+            # once the stream is on.
+            "views": None if self._announced else details.views, "likes": details.likes,
             "published_at": details.published_at, "duration_s": details.duration_s,
             "description": details.description, "title": details.title,
             "channel": details.channel, "channel_id": details.channel_id, "live": details.live,

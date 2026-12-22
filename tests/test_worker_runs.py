@@ -663,6 +663,27 @@ class WorkerRuns(unittest.TestCase):
             self.db, self.cfg, "yt:aaaaaaaaaaa", "aaaaaaaaaaa",
             "https://www.youtube.com/watch?v=aaaaaaaaaaa"))
 
+    def test_detail_fetcher_on_a_stream_that_has_not_begun(self):
+        """It is asked for as one, and the no views it answers with are not
+        handed on, since the panel would still say them once it is on."""
+        asked = []
+
+        def fetch(*_a, announced=False, **_k):
+            asked.append(announced)
+            return [], poller.comment_source.Details(views=0, likes=2)
+
+        self.patch(poller.dislike_source, "fetch",
+                   lambda *a, **k: type("V", (), {"dislikes": 3})())
+        self.patch(poller.comment_source, "fetch", fetch)
+        told = []
+        for announced in (True, False):
+            worker = poller.DetailFetcher(
+                self.db, self.cfg, "yt:aaaaaaaaaaa", "aaaaaaaaaaa",
+                "https://www.youtube.com/watch?v=aaaaaaaaaaa", announced=announced)
+            worker.comments.connect(lambda _key, _threads, found: told.append(found["views"]))
+            self.assertEqual(self.run_worker(worker), [])
+        self.assertEqual((asked, told), ([True, False], [None, 0]))
+
     def test_source_details(self):
         self.patch(poller, "run_process",
                    lambda *a, **k: type("R", (), {"stdout": "Title\thttps://a/b.jpg"})())

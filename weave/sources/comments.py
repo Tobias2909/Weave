@@ -145,7 +145,7 @@ def parse(info: dict) -> list[Comment]:
 def fetch(cfg: Config, url: str, threads: int = 5,
           throttle: Throttle | None = None,
           cancel: threading.Event | None = None,
-          timeout: float = 180.0) -> tuple[list[Comment], Details]:
+          timeout: float = 180.0, announced: bool = False) -> tuple[list[Comment], Details]:
     total = threads * (REPLIES_PER_THREAD + 1) + threads
     spec = f"{total},{threads},{threads * REPLIES_PER_THREAD},{REPLIES_PER_THREAD}"
     workspace = Path(tempfile.mkdtemp(prefix="weave-comments-"))
@@ -153,6 +153,10 @@ def fetch(cfg: Config, url: str, threads: int = 5,
         "yt-dlp", "--no-warnings", "--skip-download",
         # Both are needed. The metadata file alone contains no comments.
         "--write-comments", "--write-info-json",
+        # A stream that has not begun has nothing to play, which fails the whole
+        # call without this, though its description is there to be read. Only
+        # for one of those, since it silences a real refusal as well.
+        *(["--ignore-no-formats-error"] if announced else []),
         *cookie_args(cfg),
         "--extractor-args", f"youtube:comment_sort=top;max_comments={spec}",
         "-o", str(workspace / "%(id)s"), "--", url,

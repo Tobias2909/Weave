@@ -24,7 +24,7 @@ KEY = "yt:aaaaaaaaaaa"
 WORDS = "What it is.\n3:25 the middle part"
 
 
-def bridge_with(mpv_key: str = ""):
+def bridge_with(mpv_key: str = "", **facts):
     made = Bridge.__new__(Bridge)
     QObject.__init__(made)
     made._detail_key = KEY
@@ -36,7 +36,7 @@ def bridge_with(mpv_key: str = ""):
     row = {"key": KEY, "title": "Theirs", "channel_key": "yt:UC1", "channel_title": "One",
            "avatar_url": None, "thumbnail_url": None, "published_at": None,
            "duration_s": None, "views": None, "likes": None, "watched": 0,
-           "live_status": None, "scheduled_at": None}
+           "live_status": None, "scheduled_at": None, **facts}
     made._video_for_detail = lambda key: dict(row) if key == KEY else None
     made._keep_extra(KEY, {"description": WORDS, "duration_s": 600})
     return made
@@ -61,6 +61,27 @@ class TheDescription(unittest.TestCase):
         made = bridge_with()
         made._keep_extra("yt:bbbbbbbbbbb", {"description": "About the song."})
         self.assertIn("What it is.", Bridge._get_detail(made)["descriptionText"])
+
+    def test_the_start_is_said_until_the_stream_is_on(self):
+        """The time stays stored, so a stream that was on still said when it
+        starts, beside how many are watching."""
+        def said(status):
+            return Bridge._get_detail(
+                bridge_with(live_status=status, scheduled_at=1900000000))["startsText"]
+
+        self.assertIn(" at ", said("is_upcoming"))
+        self.assertEqual((said("is_live"), said("was_live")), ("", ""))
+
+    def test_the_read_is_told_that_the_stream_has_not_begun(self):
+        for status, announced in (("is_upcoming", True), ("is_live", False), (None, False)):
+            made = bridge_with(live_status=status)
+            made._db = made._cfg = made._detail = None
+            made._detail_threads = 5
+            made._launch = lambda _worker: None
+            with self.subTest(status=status), \
+                    mock.patch("weave.ui.bridge.DetailFetcher") as fetcher:
+                Bridge._start_detail(made)
+                self.assertIs(fetcher.call_args.kwargs["announced"], announced)
 
     def test_a_time_is_only_sent_to_mpv_for_the_video_it_is_about(self):
         made = bridge_with(mpv_key="yt:bbbbbbbbbbb")
