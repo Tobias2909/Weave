@@ -2265,13 +2265,15 @@ class Smoke:
         self.check("and opens nothing else", read(bridge, "startingKey") == "")
         self.check("the panel says it is set",
                    read(find(window, "detailReminder"), "text") == "Reminder set")
-        self.check("and the bar counts it", read(find(window, "bellCount"), "visible"))
+        self.check("and the bar shows no number for it, which would say there is news",
+                   not read(find(window, "bellCount"), "visible"))
 
         start = held._db.reminders()[0]["starts_at"]
         held._clock = lambda: start - 200
         held._look()
         settle(0.5)
         self.check("when it rings the list opens by itself", read(bells, "visible"))
+        self.check("and the bell has a number on it", read(find(window, "bellCount"), "visible"))
         self.check("and the desktop is told",
                    NOTIFIED[-1:] == [(key, "Starts in 3 minutes")], str(NOTIFIED[-1:]))
         cards = [item for item in read(find(window, "bellCards"), "contentItem").childItems()
@@ -2293,6 +2295,7 @@ class Smoke:
         press(item_named(cards[0], "bellCardGotIt"))
         self.check("Got it stops the ringing and the card stays",
                    not held.ringing and held.isSet(key) and read(bells, "visible"))
+        self.check("and the number goes with it", not read(find(window, "bellCount"), "visible"))
         press(item_named(cards[0], "bellCardRemove"))
         self.check("and its cross takes it out", not held.isSet(key))
         held._clock = real_clock

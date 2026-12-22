@@ -361,6 +361,13 @@ class WaitingForItInMpv(unittest.TestCase):
         bridge._on_stream_checked(self.KEY, False, True)
         self.assertEqual((len(bridge._waiting.begun), bridge.opened), (1, []))
 
+    def test_the_panel_shows_it_once_the_picture_is_up(self):
+        bridge = self.bridge(600)
+        bridge.play(self.KEY)
+        self.assertEqual(bridge.opened, [])
+        bridge._on_wait_shown(self.KEY)
+        self.assertEqual(bridge.opened, [self.KEY])
+
     def test_what_is_learned_reaches_mpv(self):
         bridge = self.bridge(600)
         bridge.play(self.KEY)

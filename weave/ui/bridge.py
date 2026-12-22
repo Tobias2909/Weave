@@ -4870,7 +4870,7 @@ class Bridge(QObject):
         reminders.keep = self._keep_announced
         self._waiting = Waiting(self._player, self._launch, self)
         self._waiting.changed.connect(self.waitingChanged)
-        self._waiting.shown.connect(lambda _key: self._set_starting(""))
+        self._waiting.shown.connect(self._on_wait_shown)
         self._waiting.over.connect(self._on_wait_over)
         self._box = Box(self._player.socket_path, self)
         reminders.watching = lambda key: key in (self._mpv_key, self._watch_key(),
@@ -4932,6 +4932,12 @@ class Bridge(QObject):
         else:
             # On, or already over and there to be watched.
             waiting.go()
+
+    def _on_wait_shown(self, key: str) -> None:
+        """The picture is up in mpv. The panel shows the stream from here on,
+        the way it does for a video mpv began."""
+        self._set_starting("")
+        self.openDetail(key)
 
     def _on_wait_over(self, key: str, why: str) -> None:
         self._reminders.stop_waiting()

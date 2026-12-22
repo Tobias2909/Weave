@@ -319,6 +319,74 @@ class WhenTheStartMoves(Case):
         self.assertEqual(self.chime.rung, 1)
 
 
+class TheNumberOnTheBell(Case):
+    """It says there is something to look at, not how many are set."""
+
+    START = NOON + 2 * HOUR
+
+    def news(self):
+        return self.made.news
+
+    def test_setting_one_is_no_news(self):
+        self.announce()
+        self.made.toggle(KEY)
+        self.assertEqual((self.made.count, self.news()), (1, 0))
+
+    def test_one_that_rings_counts_until_it_is_answered(self):
+        self.announce()
+        self.made.toggle(KEY)
+        self.turn_to(self.START - 5 * MIN)
+        self.assertEqual(self.news(), 1)
+        self.made.looked()
+        self.assertEqual(self.news(), 1)
+        self.made.gotIt(KEY)
+        self.assertEqual(self.news(), 0)
+
+    def test_going_live_counts_until_the_list_was_open(self):
+        self.announce()
+        self.made.toggle(KEY)
+        self.turn_to(self.START - 5 * MIN)
+        self.made.gotIt(KEY)
+        self.turn_to(self.START)
+        self.db.set_live_state(KEY, 900, True)
+        self.turn_to(self.START + 10)
+        self.assertEqual(self.news(), 1)
+        self.made.looked()
+        self.turn_to(self.START + 30)
+        self.assertEqual((self.news(), self.made.count), (0, 1))
+
+    def test_or_until_it_is_watched(self):
+        self.announce()
+        self.made.toggle(KEY)
+        self.turn_to(self.START - 5 * MIN)
+        self.made.gotIt(KEY)
+        self.db.set_live_state(KEY, 900, True)
+        self.turn_to(self.START)
+        self.assertEqual(self.news(), 1)
+        self.made.watching = lambda key: key == KEY
+        self.turn_to(self.START + 6)
+        self.assertEqual(self.news(), 0)
+
+    def test_a_moved_start_counts_once_for_each_move(self):
+        self.announce()
+        self.made.toggle(KEY)
+        told = []
+        self.made.changed.connect(lambda: told.append(self.news()))
+        for hours in (3, 4):
+            self.db.set_upcoming(KEY, NOON + hours * HOUR)
+            self.turn_to(self.now + 6)
+            self.assertEqual(self.news(), 1)
+            self.made.looked()
+            self.assertEqual(self.news(), 0)
+            # What the card says about it stays.
+            self.assertIn("moved to", self.rows()[KEY]["whenText"])
+        self.assertEqual(told, [1, 0, 1, 0])
+        # And Weave opened again does not bring it back.
+        self.made._timer.stop()
+        self.made = self.make()
+        self.assertEqual(self.news(), 0)
+
+
 class OpenedLater(Case):
     """Weave was closed when it came due."""
 

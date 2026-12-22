@@ -366,8 +366,9 @@ CREATE TABLE IF NOT EXISTS hidden_streams (
 -- the stream has ended or the card is taken out of the list. `starts_at` is the
 -- time the alarm was set by, kept beside the video's own so that one moved is
 -- noticed whoever found out. The rest says how far each has got: when YouTube
--- was last asked about it, when it rang, when that was answered, and when it
--- was said to be on the air.
+-- was last asked about it, when it rang, when that was answered or the stream
+-- last looked at in the list, and when it was said to be on the air. `moved` is
+-- 1 for a start that was put elsewhere, and 2 once somebody has seen that.
 CREATE TABLE IF NOT EXISTS reminders (
     video_key  TEXT PRIMARY KEY REFERENCES videos(key) ON DELETE CASCADE,
     set_at     INTEGER NOT NULL,

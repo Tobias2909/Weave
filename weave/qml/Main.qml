@@ -805,7 +805,9 @@ ApplicationWindow {
                     }
                     Rectangle {
                         objectName: "bellCount"
-                        visible: Reminders.count > 0
+                        // Only for something not seen yet. That any are
+                        // set shows in the bell itself, which is filled.
+                        visible: Reminders.news > 0
                         x: 15
                         y: -3
                         width: Math.max(15, howMany.implicitWidth + 8)
@@ -819,7 +821,7 @@ ApplicationWindow {
                             id: howMany
                             textFormat: Text.PlainText
                             anchors.centerIn: parent
-                            text: Reminders.count
+                            text: Reminders.news
                             color: Theme.colors.badgeText
                             font.pixelSize: 9
                             font.bold: true
@@ -829,7 +831,14 @@ ApplicationWindow {
                     MouseArea {
                         objectName: "bellPress"
                         anchors.fill: parent
-                        onClicked: bellList.visible ? bellList.close() : bellList.open()
+                        onClicked: {
+                            if (bellList.visible) {
+                                bellList.close()
+                                return
+                            }
+                            bellList.open()
+                            Reminders.looked()
+                        }
                     }
 
                     BellList {
@@ -838,6 +847,8 @@ ApplicationWindow {
                         // Its right edge under that of Refresh, the end of the
                         // row.
                         x: refreshButton.x + refreshButton.width - bell.x - width
+                        // It may have opened by itself, and been read then.
+                        onClosed: Reminders.looked()
                         // Pressing the one that rings answers it as well.
                         onPlayRequested: (key) => {
                             bellList.close()

@@ -524,6 +524,53 @@ class TheVideoAboutToPlay(unittest.TestCase):
             self.feed("time-pos", pos)
         self.assertEqual(self.moving, ["yt:aaaaaaaaaaa"])
 
+    def test_opened_before_it_is_named_is_said_with_the_name(self):
+        """A player that only just came up can say the two the other way
+        round."""
+        self.feed("path", None)
+        self.watcher._handle({"event": "file-loaded"})
+        self.assertEqual(self.moving, [])
+        self.feed("path", YT)
+        self.assertEqual(self.moving, ["yt:aaaaaaaaaaa"])
+        # And only for that one file.
+        self.feed("path", YT_OTHER)
+        self.assertEqual(self.moving, ["yt:aaaaaaaaaaa"])
+
+    def test_the_name_of_the_player_before_is_not_taken_for_this_one(self):
+        """One that was killed never took back what it had open."""
+        import socket
+        import tempfile
+        import threading
+
+        self.feed("path", YT)
+        with tempfile.TemporaryDirectory() as folder:
+            self.watcher._socket_path = Path(folder) / "mpv.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(str(self.watcher._socket_path))
+                server.listen(1)
+
+                def another_player():
+                    one, _ = server.accept()
+                    one.recv(4096)
+                    one.sendall(b'{"event": "file-loaded"}\n')
+                    one.shutdown(socket.SHUT_WR)
+                    while one.recv(4096):
+                        pass
+                    one.close()
+
+                other = threading.Thread(target=another_player)
+                other.start()
+                self.watcher._session()
+                other.join(5)
+        self.assertEqual(self.moving, [])
+
+    def test_nor_is_the_picture_when_it_is_named_late(self):
+        self.watcher._handle({"event": "file-loaded"})
+        self.feed("path", "edl://!no_chapters;%38%/run/user/0/weave-waiting-ccccccccccc.png,0,86400")
+        for pos in (0.0, 0.5):
+            self.feed("time-pos", pos)
+        self.assertEqual(self.moving, [])
+
     def test_the_picture_a_stream_is_waited_for_in_is_not_a_video(self):
         """mpv plays it for a moment before it is held. The music goes on
         until the stream itself has taken its place."""

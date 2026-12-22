@@ -176,6 +176,10 @@ class _IpcWatcher(QThread):
         # just been handed something and is about to appear.
         self._poke = threading.Event()
         self._moving_said = False
+        # Whether mpv has said what it has open, and whether it said it opened
+        # something before that.
+        self._named = False
+        self._loaded_unnamed = False
         self._sock: socket.socket | None = None
         self._hint_lock = threading.Lock()
         self._twitch_hint: str | None = None
@@ -280,6 +284,9 @@ class _IpcWatcher(QThread):
         sock.connect(str(self._socket_path))
         self._sock = sock
         self._had_session = True
+        # Another player than before, perhaps, and one that was killed never
+        # took back what it had open.
+        self._named = self._loaded_unnamed = False
         self.connectionChanged.emit(True)
         try:
             self._send(sock, {"command": ["observe_property", _OBS_PATH, "path"]})
@@ -331,7 +338,13 @@ class _IpcWatcher(QThread):
             # starting, a tenth of a second or less before it is heard, so the
             # music given way here is fading as the video comes in rather
             # than after the video has already covered it.
-            self._starting("file-loaded")
+            if self._named:
+                self._starting("file-loaded")
+            else:
+                # A player that only just came up can say this before it has
+                # said what it opened, MEASURED. The name is right behind it,
+                # and whether the music gives way depends on the name.
+                self._loaded_unnamed = True
         elif event == "start-file":
             self._on_next_file(message.get("playlist_entry_id"))
         elif event == "end-file":
@@ -404,7 +417,9 @@ class _IpcWatcher(QThread):
         self._duration_grew = False
         self._first_pos = None
         self._moving_said = False
-        if not isinstance(path, str):
+        loaded, self._loaded_unnamed = self._loaded_unnamed, False
+        self._named = isinstance(path, str)
+        if not self._named:
             self._key = None
             return
         if WAITING_MARK in path:
@@ -420,6 +435,8 @@ class _IpcWatcher(QThread):
         trace.mark("mpv_path", key=self._key or "-")
         if self._key:
             self.nowPlaying.emit(self._key, self._title or "")
+        if loaded:
+            self._starting("file-loaded")
 
     def _progress(self) -> float | None:
         if not self._duration:

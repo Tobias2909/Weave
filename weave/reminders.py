@@ -49,6 +49,10 @@ RING_LATE_S = 120
 # How often what the database says is read again, in seconds.
 LOOK_EVERY_S = 5
 
+# What `moved` says about a start that was put elsewhere: that it was, and that
+# somebody has seen it since.
+MOVED, MOVED_SEEN = 1, 2
+
 # How far ahead a reminder is worth a word when Weave is closed.
 CLOSING_WITHIN_S = 12 * HOUR
 
@@ -153,6 +157,7 @@ class Reminders(QObject):
         self._clock = clock
         self._model = RowsModel(ROLES, self)
         self._rows: list[dict] = []
+        self._news = 0
         self._now = int(clock())
         self._ticks = 0
         self._check: AnnouncementCheck | None = None
@@ -181,6 +186,9 @@ class Reminders(QObject):
 
     model = Property(QObject, lambda self: self._model, constant=True)
     count = Property(int, lambda self: len(self._rows), notify=changed)
+    # How many have something to say that nobody has looked at yet, which is the
+    # number on the bell. How many are set is no news to whoever set them.
+    news = Property(int, lambda self: self._news, notify=changed)
     ringing = Property(bool, lambda self: any(self._rings(row) for row in self._rows),
                        notify=changed)
     now = Property(int, lambda self: self._now, notify=nowChanged)
@@ -211,6 +219,16 @@ class Reminders(QObject):
     @staticmethod
     def _rings(row: dict) -> bool:
         return bool(row["rang_at"]) and not row["seen_at"]
+
+    @classmethod
+    def _is_news(cls, row: dict) -> bool:
+        """It rings, its start was moved, or it went on the air, and that has
+        not been seen."""
+        if cls._rings(row):
+            return True
+        if row["live_status"] == "is_live":
+            return (row["told_at"] or 0) > (row["seen_at"] or 0)
+        return row["moved"] == MOVED
 
     def _shaped(self, row: dict) -> dict:
         starts = fmt.start_time_text(row["starts_at"], self._now)
@@ -271,6 +289,18 @@ class Reminders(QObject):
             self._db.note_reminder(key, seen_at=int(self._clock()))
             self._look()
 
+    @Slot()
+    def looked(self) -> None:
+        """Somebody had the list open, so nothing in it is news any more. One
+        that rings stays so until it is answered."""
+        seen = [row for row in self._rows if self._is_news(row) and not self._rings(row)]
+        for row in seen:
+            self._db.note_reminder(row["video_key"], **(
+                {"seen_at": int(self._clock())} if row["live_status"] == "is_live"
+                else {"moved": MOVED_SEEN}))
+        if seen:
+            self._look()
+
     def _answered(self, name: str) -> None:
         self.gotIt(name)
 
@@ -318,7 +348,9 @@ class Reminders(QObject):
         self._rows = sorted(self._db.reminders(), key=lambda row: (
             not self._rings(row), row["live_status"] != "is_live", row["starts_at"]))
         shaped = [self._shaped(row) for row in self._rows]
-        if shaped != self._model.rows():
+        news = sum(self._is_news(row) for row in self._rows)
+        if shaped != self._model.rows() or news != self._news:
+            self._news = news
             self._model.show(shaped)
             self.changed.emit()
         self._ask(now, lead_s)
@@ -342,7 +374,7 @@ class Reminders(QObject):
         if due and due != row["starts_at"] and row["live_status"] == "is_upcoming":
             said = {"starts_at": due}
             if abs(due - row["starts_at"]) >= 60:
-                said["moved"] = 1
+                said["moved"] = MOVED
             if rings_at(due, lead_s) > now and row["rang_at"]:
                 # Rung for a start that has been put back, so it rings again.
                 said.update(rang_at=None, seen_at=None)
@@ -350,12 +382,13 @@ class Reminders(QObject):
                     self._notifier.hide(key)
             self._db.note_reminder(key, **said)
             row.update(said)
-        if row["live_status"] == "is_live" and not row["told_at"] and self.watching(key):
+        if row["live_status"] == "is_live" and self.watching(key) and (
+                not row["told_at"] or self._is_news(row)):
             # In front of it already, or in front of an mpv that is putting it
             # on right now. Nothing is left to be told, least of all with an
             # alarm over the stream's own sound.
-            self._db.note_reminder(key, told_at=now, rang_at=row["rang_at"] or now,
-                                   seen_at=row["seen_at"] or now)
+            self._db.note_reminder(key, told_at=row["told_at"] or now,
+                                   rang_at=row["rang_at"] or now, seen_at=now)
             if self._chime is not None:
                 self._chime.stop()
             if self._notifier is not None:
