@@ -228,5 +228,16 @@ class HidingAStream(unittest.TestCase):
         self.assertTrue(self.db.unhide_stream("twitch:busier1"))
 
 
+
+class TheSignals(unittest.TestCase):
+    def test_every_property_the_window_reads_says_when_it_changes(self):
+        """One left without a signal is read once and never again, and nothing
+        reports it."""
+        about = LiveModel().metaObject()
+        silent = [about.property(at).name() for at in range(about.propertyCount())
+                  if not about.property(at).hasNotifySignal()]
+        self.assertEqual(silent, [])
+
+
 if __name__ == "__main__":
     unittest.main()

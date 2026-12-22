@@ -1707,6 +1707,69 @@ class TwitchLogin(Worker):
         return added
 
 
+def write_announcement(db: Database, key: str, state: livecheck.LiveState) -> None:
+    """Write down what was learned about a stream that had been announced."""
+    if state.members_only and not state.playable:
+        # A start time that cannot be read, on a stream that cannot be
+        # opened. Marking it is what takes it out of the list the live check
+        # walks, so it is asked once and never again.
+        db.set_members_only(key)
+    elif not state.upcoming:
+        # It began, or it was called off. Either way it is not an
+        # announcement any more, so it stops being asked about. Asked
+        # before the time, which a premiere that has run still answers
+        # with: read first, it left the video announced for good.
+        if state.ordinary:
+            db.set_ordinary(key)
+        else:
+            db.set_live_state(key, state.viewers, state.still_live)
+    elif state.starts_at is not None:
+        db.set_scheduled_at(key, state.starts_at)
+
+
+class AnnouncementCheck(Worker):
+    """Where a few announced streams stand, for the ones somebody waits for.
+
+    The live check asks about an announcement until its time is known and then
+    not again until that time has passed, which is enough for a card and not
+    for an alarm: a stream put back an hour would ring an hour early. So the
+    ones with a reminder, and the one mpv is waiting for, are asked about again
+    as their time comes near. When that is, is decided in `reminders`.
+    """
+
+    # The stream, and whether it was answered at all.
+    answered = Signal(str, bool)
+    # It was taken down or made private, in the site's own words.
+    calledOff = Signal(str)
+
+    def __init__(self, db: Database, cfg: Config, streams: list[tuple[str, str]],
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._db = db
+        self._cfg = cfg
+        self._streams = streams
+        self._throttle = self._throttle_for(cfg)
+
+    def work(self) -> None:
+        for key, ext_id in self._streams:
+            if self._cancel.is_set():
+                return
+            _spend(self._db, self._cfg, PLAYER)
+            try:
+                state = livecheck.check(self._cfg, ext_id, self._throttle, self._cancel)
+            except ProcessCancelled:
+                return
+            except livecheck.CalledOff:
+                self.calledOff.emit(key)
+                continue
+            except livecheck.LiveCheckError:
+                _spend(self._db, self._cfg, PLAYER, count=0, refused=1)
+                self.answered.emit(key, False)
+                continue
+            write_announcement(self._db, key, state)
+            self.answered.emit(key, True)
+
+
 class StreamCheck(Worker):
     """Whether one stream is still on air, asked the moment it is pressed.
 
@@ -1959,22 +2022,7 @@ class LiveWatcher(Worker):
             except livecheck.LiveCheckError:
                 budget.spend(PLAYER, count=0, refused=1)
                 continue
-            if state.members_only and not state.playable:
-                # A start time that cannot be read, on a stream that cannot be
-                # opened. Marking it is what takes it out of the list this
-                # walks, so it is asked once and never again.
-                self._db.set_members_only(row["key"])
-            elif not state.upcoming:
-                # It began, or it was called off. Either way it is not an
-                # announcement any more, so it stops being asked about. Asked
-                # before the time, which a premiere that has run still answers
-                # with: read first, it left the video announced for good.
-                if state.ordinary:
-                    self._db.set_ordinary(row["key"])
-                else:
-                    self._db.set_live_state(row["key"], state.viewers, state.still_live)
-            elif state.starts_at is not None:
-                self._db.set_scheduled_at(row["key"], state.starts_at)
+            write_announcement(self._db, row["key"], state)
 
     def _check_youtube(self) -> int:
         """Give the YouTube streams a viewer count so they order against the

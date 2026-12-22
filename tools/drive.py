@@ -50,6 +50,10 @@ from PySide6.QtQml import QQmlProperty  # noqa: E402
 # can only mean the seeded artwork was drawn.
 ARTWORK = (255, 0, 255)
 
+# What the walk would have put on the desktop: the name it went by and its
+# heading.
+NOTIFIED: list[tuple[str, str]] = []
+
 
 # ---- helpers ---------------------------------------------------------------
 
@@ -340,6 +344,17 @@ def go_offline() -> None:
         raise OSError("offline")
 
     twitchchat._connect = no_socket
+
+    # And an alarm neither reaches the desktop nor makes a sound. What would
+    # have been shown is kept, for the walk to read.
+    from weave import notify
+
+    def not_shown(self, name, summary, *_a, **_k):
+        NOTIFIED.append((name, summary))
+
+    notify.Notifier.show = not_shown
+    notify.Notifier.say_and_leave = lambda *_a, **_k: None
+    notify.Chime.ring = lambda *_a, **_k: None
 
     # Pressing a card hands the address to the configured player, and on a
     # machine that has one that is a real player. Its socket lives in the

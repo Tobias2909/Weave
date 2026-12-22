@@ -948,7 +948,7 @@ class WorkerRuns(unittest.TestCase):
                     "ChannelFeedFetcher", "ChannelPlaylistsFetcher",
                     "ChannelMembersFetcher",
                     "DetailFetcher", "ChannelAvatarsFetcher", "OwnerFetcher",
-                    "LengthFiller", "StreamCheck", "MembersCheck", "Suggester",
+                    "LengthFiller", "StreamCheck", "AnnouncementCheck", "MembersCheck", "Suggester",
                     "CompanionFetcher", "QueueNamer"}
         # The checkup runs the doctor, which counts its own requests.
         run_here.add("Checkup")
@@ -1261,6 +1261,45 @@ class WorkerRuns(unittest.TestCase):
         row = self.db.video("yt:ccccccccccc")
         self.assertEqual(row["live_status"], "was_live")
         self.assertIsNone(row["live_viewers"])
+
+    def test_the_announcement_check(self):
+        """A few announced streams asked about, each with its own ending, and
+        one that fails does not keep the next from being asked."""
+        from weave.db import VideoRow
+
+        State, livecheck = poller.livecheck.LiveState, poller.livecheck
+        self.db.add_channel("yt:UC9", "youtube", "UC9", "One")
+        ids = [letter * 11 for letter in "fghij"]
+        for ext_id in ids:
+            self.db.upsert_videos([VideoRow("youtube", ext_id, "yt:UC9", "Soon",
+                                            published_at=1_700_000_000)])
+            self.db.set_upcoming(f"yt:{ext_id}", 1_900_000_000)
+        says = {ids[0]: State(ids[0], None, False, 1_900_003_600, True),
+                ids[1]: livecheck.LiveCheckError("503"),
+                ids[2]: livecheck.CalledOff("private"),
+                ids[3]: State(ids[3], 12, True),
+                ids[4]: State(ids[4], None, False, ordinary=True)}
+
+        def check(_cfg, ext_id, *_a, **_k):
+            if isinstance(says[ext_id], Exception):
+                raise says[ext_id]
+            return says[ext_id]
+
+        self.patch(poller.livecheck, "check", check)
+        answered, off = [], []
+        worker = poller.AnnouncementCheck(self.db, self.cfg, [(f"yt:{one}", one) for one in ids])
+        worker.answered.connect(lambda *args: answered.append(args))
+        worker.calledOff.connect(off.append)
+        said = self.run_worker(worker)
+        self.assertFalse([word for word in MISTAKES if word in said])
+        self.assertEqual(answered, [("yt:" + ids[0], True), ("yt:" + ids[1], False),
+                                    ("yt:" + ids[3], True), ("yt:" + ids[4], True)])
+        self.assertEqual(off, ["yt:" + ids[2]])
+        self.assertEqual([(self.db.video(f"yt:{one}")["live_status"],
+                           self.db.video(f"yt:{one}")["scheduled_at"]) for one in ids],
+                         [("is_upcoming", 1_900_003_600), ("is_upcoming", 1_900_000_000),
+                          ("is_upcoming", 1_900_000_000), ("is_live", 1_900_000_000),
+                          (None, None)])
 
     def test_the_members_check(self):
         """A press on a card marked for members, asked about before it is

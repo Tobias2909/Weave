@@ -228,6 +228,20 @@ class Showing(unittest.TestCase):
         self.assertFalse(built["isUpcoming"])
         self.assertEqual(built["scheduledText"], "")
 
+    def test_one_row_renewed_leaves_the_rest_and_its_progress_alone(self):
+        waiting, other = row("aaaaaaaaaaa"), row("bbbbbbbbbbb")
+        waiting["live_status"] = "is_upcoming"
+        self.model.show([waiting, other])
+        self.model.note_progress("yt:aaaaaaaaaaa", 0.4)
+        said = []
+        self.model.dataChanged.connect(lambda first, last, *_: said.append((first.row(), last.row())))
+        self.model.renew(dict(waiting, live_status="is_live"))
+        self.model.renew(dict(waiting, live_status="is_live"))
+        self.model.renew(row("ccccccccccc"))
+        found = self.model.row_for_key("yt:aaaaaaaaaaa")
+        self.assertEqual((found["isLive"], found["isUpcoming"], found["progress"], said),
+                         (True, False, 0.4, [(0, 0)]))
+
     def test_an_announced_video_is_marked_upcoming_with_its_start_time(self):
         one = row("aaaaaaaaaaa")
         one["live_status"] = "is_upcoming"

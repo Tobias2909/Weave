@@ -421,6 +421,7 @@ class Bridge(QObject):
         # Twitch takes a few seconds while YouTube is there at once, and a bar
         # that appears and then grows again a moment later looks broken.
         self._live_ready = False
+        self._reminders = None
         # The cards of the live bar, changed where they stand on every check.
         self._live_model = LiveModel(self)
         # When the bar last asked for fresh frames. Held still while the bar
@@ -4837,6 +4838,43 @@ class Bridge(QObject):
         if self._video is not None and self._video.isLive:
             self.watchChanged.emit()
 
+    def attach_reminders(self, reminders) -> None:
+        """The reminders set on announced streams, given after construction
+        like the players. They ask here what only the window knows."""
+        self._reminders = reminders
+        reminders.keep = self._keep_announced
+        reminders.watching = lambda key: key in (self._mpv_key, self._watch_key())
+        reminders.cardNote.connect(self._on_reminder_note)
+        reminders.learned.connect(self._on_announcement_learned)
+
+    def _keep_announced(self, key: str) -> bool:
+        """Store an announced stream that is only in a list so far, since a
+        suggestion and a search result are gone with the list they came in.
+        Answers whether it is stored, and announced at all. What the list says
+        counts as well as what is stored, since the card is drawn from it."""
+        for row in (self._video_for_detail(key), self._db.unstored_video(key)):
+            if row and row.get("live_status") == "is_upcoming":
+                break
+        else:
+            return False
+        if not self._db.remember_video(key):
+            return False
+        self._db.set_upcoming(key, row.get("scheduled_at"))
+        return True
+
+    def _on_reminder_note(self, key: str, words: str, busy: bool) -> None:
+        self._set_card_note(key, words, clear_after_s=30 if busy else 3, busy=busy)
+
+    def _on_announcement_learned(self, key: str) -> None:
+        """An announced stream was asked about, so its card and the bar may
+        say something else now."""
+        row = self._db.video(key)
+        if row:
+            self._model.renew(row)
+        self.liveChanged.emit()
+        if key == self._detail_key:
+            self.detailChanged.emit()
+
     def attach_chat(self, chat) -> None:
         """The chat beside a broadcast in the window, which follows whatever
         the window plays: a past broadcast's as soon as its resolve has said
@@ -8287,6 +8325,8 @@ class Bridge(QObject):
         other one is.
         """
         self._stopping = True
+        if getattr(self, "_reminders", None) is not None:
+            self._reminders.shutdown()
         alive = list(self._threads)
         for thread in alive:
             thread.cancel()

@@ -252,6 +252,17 @@ class FeedModel(QAbstractListModel):
                 row["progress"] = share
                 self.dataChanged.emit(self.index(index), self.index(index))
 
+    def renew(self, row) -> None:
+        """One of the rows shown, drawn from what is stored of it now. The
+        rest are left alone, since this comes from a check in the background
+        and the page may be under somebody's hand."""
+        for index, known in enumerate(self._rows):
+            if known["key"] == row["key"]:
+                fresh = dict(self._build(row), progress=known["progress"])
+                if fresh != known:
+                    self._rows[index] = fresh
+                    self.dataChanged.emit(self.index(index), self.index(index))
+
     def shaped(self, row) -> dict:
         """A stored row as a card has it, for a video that is not among the
         cards shown."""

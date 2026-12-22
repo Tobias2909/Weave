@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 54
+SCHEMA_VERSION = 55
 
 # A Short is at most three minutes. Anything longer needs no further test.
 SHORTS_CEILING_S = 180
@@ -360,6 +360,23 @@ CREATE TABLE IF NOT EXISTS hidden_streams (
     channel_key TEXT PRIMARY KEY,
     name        TEXT NOT NULL DEFAULT '',
     hidden_at   INTEGER NOT NULL
+);
+
+-- Announced streams somebody asked to be told about. One row each, gone when
+-- the stream has ended or the card is taken out of the list. `starts_at` is the
+-- time the alarm was set by, kept beside the video's own so that one moved is
+-- noticed whoever found out. The rest says how far each has got: when YouTube
+-- was last asked about it, when it rang, when that was answered, and when it
+-- was said to be on the air.
+CREATE TABLE IF NOT EXISTS reminders (
+    video_key  TEXT PRIMARY KEY REFERENCES videos(key) ON DELETE CASCADE,
+    set_at     INTEGER NOT NULL,
+    starts_at  INTEGER NOT NULL,
+    moved      INTEGER NOT NULL DEFAULT 0,
+    checked_at INTEGER,
+    rang_at    INTEGER,
+    seen_at    INTEGER,
+    told_at    INTEGER
 );
 
 -- Where a video was left, in the window or in mpv, so its card can say how far
@@ -1967,8 +1984,9 @@ class Database:
         began: a premiere that ran stayed "Starting soon" on its card for
         weeks, opened as nothing, and its card never said otherwise.
 
-        One request each, so a few are handed out a round. Those due in the
-        last day come first, since that is when somebody is waiting for one.
+        One request each, so a few are handed out a round. One with a reminder
+        set comes before everything, since somebody asked to be told. Those due
+        in the last day come next, since that is when they are waited for.
         The rest are picked at random rather than newest first: a few waiting
         rooms that never get a time are asked about every round, and in a
         fixed order they took every place and nothing behind them was ever
@@ -1977,15 +1995,58 @@ class Database:
         now = int(time.time()) if now is None else now
         return list(self.conn.execute(
             "SELECT key, ext_id FROM videos "
-            "WHERE live_status='is_upcoming' AND members_only=0 "
+            "WHERE live_status='is_upcoming' "
+            "AND (members_only=0 OR key IN (SELECT video_key FROM reminders)) "
             "AND (scheduled_at IS NULL OR scheduled_at <= ?) "
-            "ORDER BY (scheduled_at IS NOT NULL AND scheduled_at > ?) DESC, RANDOM() "
+            "ORDER BY key IN (SELECT video_key FROM reminders) DESC, "
+            "  (scheduled_at IS NOT NULL AND scheduled_at > ?) DESC, RANDOM() "
             "LIMIT ?", (now, now - 86400, limit)))
 
     def live_youtube(self, limit: int = 12) -> list[sqlite3.Row]:
         return list(self.conn.execute(
             "SELECT key, ext_id FROM videos WHERE live_status='is_live' "
-            "ORDER BY live_viewers IS NULL DESC, published_at DESC LIMIT ?", (limit,)))
+            "ORDER BY key IN (SELECT video_key FROM reminders) DESC, "
+            "  live_viewers IS NULL DESC, published_at DESC LIMIT ?", (limit,)))
+
+    # ---- reminders -------------------------------------------------------
+
+    def set_reminder(self, video_key: str, starts_at: int, now: int | None = None) -> bool:
+        """Ask to be told about an announced stream. Answers whether it is
+        set, which takes a video stored here. Setting one again starts it
+        afresh."""
+        now = int(time.time()) if now is None else now
+        try:
+            with self.conn as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO reminders(video_key, set_at, starts_at) "
+                    "VALUES(?,?,?)", (video_key, now, int(starts_at)))
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def drop_reminder(self, video_key: str) -> bool:
+        with self.conn as conn:
+            return conn.execute(
+                "DELETE FROM reminders WHERE video_key=?", (video_key,)).rowcount > 0
+
+    def note_reminder(self, video_key: str, **said) -> None:
+        """Write down how far a reminder has got, by column."""
+        allowed = ("starts_at", "moved", "checked_at", "rang_at", "seen_at", "told_at")
+        if not said or not set(said) <= set(allowed):
+            raise ValueError(f"not columns of a reminder: {sorted(set(said) - set(allowed))}")
+        with self.conn as conn:
+            conn.execute(
+                f"UPDATE reminders SET {', '.join(f'{name}=?' for name in said)} "
+                f"WHERE video_key=?", (*said.values(), video_key))
+
+    def reminders(self) -> list[dict]:
+        """Every one set, with what its video is now, the soonest first."""
+        return [dict(row) for row in self.conn.execute(
+            "SELECT r.*, v.ext_id, v.title, v.thumbnail_url, v.live_status, v.scheduled_at, "
+            "       v.unavailable_at, v.channel_key, c.title AS channel_title "
+            "FROM reminders r JOIN videos v ON v.key = r.video_key "
+            "JOIN channels c ON c.key = v.channel_key "
+            "ORDER BY r.starts_at, r.video_key")]
 
     def unknown_video_keys(self, keys: Iterable[str]) -> set[str]:
         """Which of these videos are not stored yet.

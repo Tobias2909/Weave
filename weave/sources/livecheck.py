@@ -13,6 +13,7 @@ refresh to disappear.
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass
 
@@ -32,6 +33,20 @@ MEMBERS_ONLY = "subscriber_only"
 
 class LiveCheckError(RuntimeError):
     pass
+
+
+class CalledOff(LiveCheckError):
+    """The video was taken down or made private, in the site's own words. A
+    refusal or a request that failed says nothing of the kind."""
+
+
+# Looked for before the reason is put into words for the window, since a
+# private video is reported with an offer to sign in, which reads as a login
+# that ran out.
+_CALLED_OFF = re.compile(r"private video|video (?:has been removed|is private|"
+                         r"is no longer available|has been deleted)|removed by the uploader|"
+                         r"account (?:associated with this video )?has been terminated",
+                         re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -112,5 +127,7 @@ def check(cfg: Config, ext_id: str, throttle: Throttle | None = None,
                WATCH_URL.format(video_id=ext_id)]
     result = ytdlp.run(command, LiveCheckError, "the live check", throttle, cancel, timeout)
     if result.returncode != 0 and not result.stdout.strip():
+        if _CALLED_OFF.search(result.stderr or ""):
+            raise CalledOff("the stream was taken down or made private")
         raise ytdlp.blame(result, LiveCheckError, "the live check")
     return parse_line(ext_id, result.stdout)

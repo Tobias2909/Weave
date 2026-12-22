@@ -15,8 +15,9 @@ in, one that ends is taken out, and one overtaken in viewers is moved.
 
 from __future__ import annotations
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, Property, Qt,
-                            Signal)
+from PySide6.QtCore import Property, Signal
+
+from .rows_model import RowsModel
 
 ROLES = (
     "id", "channelKey", "platform", "login", "name", "title", "game", "viewers",
@@ -24,31 +25,15 @@ ROLES = (
 )
 
 
-class LiveModel(QAbstractListModel):
-    countChanged = Signal()
+class LiveModel(RowsModel):
+    # Its own rather than the count's. A property here naming a signal of the
+    # class above is given none at all, and says nothing about it: MEASURED,
+    # the bar drew no card because its heading never heard of a change.
+    seenChanged = Signal()
 
     def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._rows: list[dict] = []
+        super().__init__(ROLES, parent)
         self._hidden = 0
-        self._role_ids = {
-            Qt.ItemDataRole.UserRole + index: name for index, name in enumerate(ROLES)
-        }
-
-    def roleNames(self) -> dict[int, QByteArray]:
-        return {rid: QByteArray(name.encode()) for rid, name in self._role_ids.items()}
-
-    def rowCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self._rows)
-
-    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or not (0 <= index.row() < len(self._rows)):
-            return None
-        name = self._role_ids.get(role)
-        return self._rows[index.row()].get(name) if name else None
-
-    def _get_count(self) -> int:
-        return len(self._rows)
 
     def _get_seen(self) -> int:
         return sum(1 for row in self._rows if not row.get("isHidden"))
@@ -56,51 +41,20 @@ class LiveModel(QAbstractListModel):
     def _get_hidden(self) -> int:
         return self._hidden
 
-    # Every card drawn, the ones of them that are not hidden, and how many
-    # hidden streams are live now, drawn or not. One signal for all three,
-    # since one change of rows can move any of them.
-    count = Property(int, _get_count, notify=countChanged)
-    seenCount = Property(int, _get_seen, notify=countChanged)
-    hiddenCount = Property(int, _get_hidden, notify=countChanged)
+    # The ones of the cards drawn that are not hidden, and how many hidden
+    # streams are live now, drawn or not.
+    seenCount = Property(int, _get_seen, notify=seenChanged)
+    hiddenCount = Property(int, _get_hidden, notify=seenChanged)
 
-    def rows(self) -> list[dict]:
-        return list(self._rows)
+    def _tally(self) -> tuple:
+        return (len(self._rows), self._get_seen(), self._hidden)
 
     def show(self, rows: list[dict], hidden: int = 0) -> None:
-        """Make the rows these, in this order, by changing as little as there
-        is to change. Rows are told apart by their id. `hidden` is how many
-        hidden streams are live, whether or not they are among the rows."""
-        before = (len(self._rows), self._get_seen(), self._hidden)
+        """Make the rows these. `hidden` is how many hidden streams are live,
+        whether or not they are among the rows."""
+        before = self._tally()
         self._hidden = hidden
-        wanted = {row["id"] for row in rows}
-        for index in reversed(range(len(self._rows))):
-            if self._rows[index]["id"] not in wanted:
-                self.beginRemoveRows(QModelIndex(), index, index)
-                del self._rows[index]
-                self.endRemoveRows()
-
-        for index, row in enumerate(rows):
-            if not (index < len(self._rows) and self._rows[index]["id"] == row["id"]):
-                held = next((at for at in range(index + 1, len(self._rows))
-                             if self._rows[at]["id"] == row["id"]), None)
-                if held is None:
-                    self.beginInsertRows(QModelIndex(), index, index)
-                    self._rows.insert(index, row)
-                    self.endInsertRows()
-                    continue
-                self.beginMoveRows(QModelIndex(), held, held, QModelIndex(), index)
-                self._rows.insert(index, self._rows.pop(held))
-                self.endMoveRows()
-            if self._rows[index] != row:
-                self._rows[index] = row
-                self.dataChanged.emit(self.index(index), self.index(index))
-
-        # Only reachable when the same id was handed over twice, which would
-        # otherwise leave the copy hanging off the end.
-        if len(self._rows) > len(rows):
-            self.beginRemoveRows(QModelIndex(), len(rows), len(self._rows) - 1)
-            del self._rows[len(rows):]
-            self.endRemoveRows()
-
-        if (len(self._rows), self._get_seen(), self._hidden) != before:
+        self._change(rows)
+        if self._tally() != before:
             self.countChanged.emit()
+            self.seenChanged.emit()

@@ -22,13 +22,14 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
-from . import awake, config, desktop, imagecache, mpris, paths, trace
+from . import awake, config, desktop, imagecache, mpris, notify, paths, trace
 from .audio import AudioPlayer, WindowWatch
 from .chat import ChatRoom
 from .video import ScreenWatch, VideoPlayer
 from .db import Database
 from .engine_libmpv import OPTIONS as PLAYER_OPTIONS
 from .player.mpv import Player
+from .reminders import Reminders
 from .sources import ytmusic
 from .sources.progress import default_dir as default_watch_later
 from .ui import navigation, videoitem
@@ -130,6 +131,9 @@ def run(argv: list[str], on_ready: Callable | None = None) -> int:
     bridge.attach_audio(audio)
     bridge.attach_video(video)
     bridge.attach_chat(chat)
+    reminders = Reminders(db, cfg, bridge._launch, notify.Notifier(app), notify.Chime(app),
+                          parent=app)
+    bridge.attach_reminders(reminders)
     # Which player the video surface draws. One music player exists, and
     # the surface is built by QML rather than here, so it is told once
     # rather than handed down through the window.
@@ -157,6 +161,7 @@ def run(argv: list[str], on_ready: Callable | None = None) -> int:
     context.setContextProperty("Audio", audio)
     context.setContextProperty("Video", video)
     context.setContextProperty("Chat", chat)
+    context.setContextProperty("Reminders", reminders)
     # Rounding a picture needs a shader, and the software scene graph cannot
     # run one. Told to QML so it can fall back to square pictures rather than
     # drawing nothing at all.
@@ -198,6 +203,7 @@ def run(argv: list[str], on_ready: Callable | None = None) -> int:
     awake.install(video, parent=app)
 
     player.start()
+    reminders.start()
 
     live_timer = QTimer()
     live_timer.setInterval(cfg.live_interval_s * 1000)
