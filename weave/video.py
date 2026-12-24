@@ -676,6 +676,7 @@ class VideoPlayer(QObject):
         self._engine.durationChanged.connect(self._on_duration)
         self._engine.pausedChanged.connect(self._on_paused)
         self._engine.idleChanged.connect(self._on_idle)
+        self._engine.ended.connect(self._on_file_ended)
         self._engine.bufferingChanged.connect(self._on_buffering)
         self._engine.started.connect(self._on_started)
         self._engine.eofChanged.connect(self._on_eof)
@@ -1472,11 +1473,18 @@ class VideoPlayer(QObject):
 
     def _on_idle(self, idle: bool) -> None:
         self._idle = bool(idle)
-        if self._idle and self._opening and self._begun:
-            # Begun on, and given up without a moment of it.
-            self._not_yet()
-            return
         self.stateChanged.emit()
+
+    def _on_file_ended(self, reason: str) -> None:
+        """A stream waited for, begun on and given up without a moment of it.
+
+        Never read off the player being idle: one made just now still says so
+        about the time before it was given anything, and says it late.
+        MEASURED, that stopped a good stream 21 times in 27, and the next try
+        is a quarter of a minute away.
+        """
+        if self._opening and self._begun and reason in ("error", "eof"):
+            self._not_yet()
 
     def _on_buffering(self, buffering: bool) -> None:
         self._buffering = bool(buffering)

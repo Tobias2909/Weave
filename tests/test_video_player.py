@@ -198,12 +198,25 @@ class WaitingForAStream(_Base):
         self.begins()
         self.assertFalse(self.player.isLive)
 
+    def test_a_player_made_just_now_saying_it_was_idle_ends_nothing(self):
+        """Said about the time before it was given the stream, and said late."""
+        self.wait()
+        self.player.go()
+        self.engine.started.emit(CURRENT)
+        for idle in (True, False):
+            self.engine.idleChanged.emit(idle)
+        # Nor does the end of what was there before it.
+        self.engine.ended.emit("stop")
+        self.assertEqual((self.player.waitingWords, self.player._again.isActive()),
+                         ("Opening the stream", False))
+        self.engine.positionChanged.emit(0.2)
+        self.assertEqual((self.player.waiting, self.starts), (False, ["yt:s"]))
+
     def test_one_that_will_not_open_is_tried_again_and_not_for_ever(self):
         self.wait()
         ways = (lambda: self.player._on_failed("yt:s", "This live event will begin shortly"),
                 lambda: self.player._on_gone("yt:s"),
-                lambda: (self.engine.started.emit(CURRENT), self.engine.idleChanged.emit(False),
-                         self.engine.idleChanged.emit(True)),
+                lambda: (self.engine.started.emit(CURRENT), self.engine.ended.emit("error")),
                 lambda: self.engine.gone.emit("no player"))
         for number, fail in enumerate(ways, 1):
             self.player.go()
