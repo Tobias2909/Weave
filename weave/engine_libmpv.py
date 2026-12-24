@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import locale
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import trace
 
@@ -87,6 +87,10 @@ OPTIONS = {
 # before a frame for one 3.5 minutes in, which for a long mix is never. Before
 # this the beginning is close enough to be cheaper than moving.
 FROM_HERE_S = 5.0
+
+# How long a file waits for somewhere to draw it, for a player told to wait.
+# Building that takes up to half a second, most of it the graphics drivers.
+SURFACE_WAIT_MS = 2000
 
 # How many rows of a playlist are worth taking off the front before giving up.
 # It holds two entries by design, so anything past a handful means something
@@ -145,14 +149,29 @@ class LibmpvEngine(QObject):
     # Said from the player's own thread. What the surface held for drawing it
     # is given back on its next paint, so it is told to paint once now.
     outputClosed = Signal()
+    # Whether there is somewhere to draw has an answer, yes or no. Said from
+    # the thread that paints, and what waited for it is loaded on this one.
+    _surfaceKnown = Signal()
     # The end of what is playing has been reached and the player is holding its
     # last frame there. Only ever true for a player told to keep files open at
     # their end, which the music is not.
     eofChanged = Signal(bool)
 
     def __init__(self, parent: QObject | None = None,
-                 options: dict | None = None) -> None:
+                 options: dict | None = None, picture_first: bool = False) -> None:
         super().__init__(parent)
+        # Whether a file waits for somewhere to draw it, which the music never
+        # does. Opened sooner it begins as sound alone and its picture is
+        # switched on partway in, about a second late. A broadcast has nothing
+        # behind it to begin a picture from, and MEASURED 3 starts in 173 stood
+        # still there for good.
+        self._picture_first = picture_first
+        self._held: tuple | None = None
+        self._patience = QTimer(self)
+        self._patience.setSingleShot(True)
+        self._patience.setInterval(SURFACE_WAIT_MS)
+        self._patience.timeout.connect(self._give_up_on_the_surface)
+        self._surfaceKnown.connect(self._load_held)
         self._videoTaken.connect(self._on_video_taken)
         self._videoKnown.connect(self._on_video_known)
         self._decoding.connect(self._from_here)
@@ -345,9 +364,32 @@ class LibmpvEngine(QObject):
             return
         self._roles.clear()
         self._attached = ""
+        self._held = (url, start, video, subtitle)
+        if self._picture_first and self._want_video and not self._can_render:
+            trace.mark("load_held")
+            # Whatever plays makes room at once, as it does for any other.
+            self._command("stop")
+            self._patience.start()
+            self.surfaceWanted.emit()
+            return
+        self._load_held()
+
+    def _load_held(self) -> None:
+        self._patience.stop()
+        held, self._held = self._held, None
+        if held is None or self._mpv is None:
+            return
+        url, start, video, subtitle = held
         entry = self._play(url, "replace", start, video, subtitle)
         if entry is not None:
             self._claim(entry, CURRENT)
+
+    def _give_up_on_the_surface(self) -> None:
+        """Nothing draws here, so sound alone is what there is, and the next
+        one need not wait to find that out again."""
+        trace.mark("surface_given_up")
+        self._picture_first = False
+        self._load_held()
 
     def append(self, url: str, video: str | None = None) -> None:
         if not self.ensure():
@@ -489,6 +531,8 @@ class LibmpvEngine(QObject):
         self._command("playlist-next", "force")
 
     def stop(self) -> None:
+        self._held = None
+        self._patience.stop()
         self._roles.clear()
         self._command("stop")
 
@@ -892,6 +936,7 @@ class LibmpvEngine(QObject):
         simply never showing one."""
         self._complaints.append(f"the picture could not be set up, {why}")
         del self._complaints[:-8]
+        self._surfaceKnown.emit()
 
     def render_ready(self, ready: bool) -> None:
         """Something has attached itself to draw the frames, or let go again.
@@ -902,8 +947,10 @@ class LibmpvEngine(QObject):
         """
         self._can_render = bool(ready)
         trace.mark("render_ready", ready=self._can_render, want_video=self._want_video)
-        if self._can_render and self._want_video:
-            self._choose_video()
+        if self._can_render:
+            if self._want_video:
+                self._choose_video()
+            self._surfaceKnown.emit()
         elif not self._can_render:
             self._set("vid", "no")
             if self._had_frame:

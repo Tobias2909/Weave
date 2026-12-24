@@ -50,6 +50,10 @@ class FakeEngine(QObject):
     def only(self, kind):
         return [call for call in self.calls if call[0] == kind]
 
+    def ensure(self):
+        self.calls.append(("ready",))
+        return True
+
     def set_volume(self, volume):
         self.calls.append(("volume", volume))
 
@@ -170,8 +174,8 @@ class WaitingForAStream(_Base):
         self.assertEqual(len(self.engine.only("load")), 1)
 
     def test_the_picture_stays_until_the_first_frame(self):
-        """The sound is there about a second sooner, and what the picture
-        gave way to then was the small one of the card."""
+        """The sound is there a moment sooner, and what the picture gave way
+        to then was the small one of the card."""
         for ends in (lambda: self.engine.videoChanged.emit(True),
                      lambda: self.engine.positionChanged.emit(7106.0),
                      lambda: self.player.play_now(video("a")),
@@ -211,6 +215,16 @@ class WaitingForAStream(_Base):
                          ("Opening the stream", False))
         self.engine.positionChanged.emit(0.2)
         self.assertEqual((self.player.waiting, self.starts), (False, ["yt:s"]))
+
+    def test_the_player_is_made_ready_before_there_is_anything_to_play(self):
+        """What the first video is drawn through takes a while to build."""
+        self.wait()
+        self.assertTrue(self.player._ready.isActive())
+        self.player._ready.timeout.emit()
+        self.assertEqual((self.engine.only("ready"), self.engine.only("load")), ([("ready",)], []))
+        # Not once the window is closing, which would make a second one.
+        self.player.shutdown()
+        self.assertFalse(self.player._ready.isActive())
 
     def test_one_that_will_not_open_is_tried_again_and_not_for_ever(self):
         self.wait()

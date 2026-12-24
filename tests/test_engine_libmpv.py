@@ -118,6 +118,59 @@ class AddressesWithCommas(unittest.TestCase):
             "sub-file": "%24%https://words.example/\u00e4"})])
 
 
+class SomewhereToDrawComesFirst(unittest.TestCase):
+    """Opened with nowhere to draw it, a stream begins as sound alone and its
+    picture is switched on partway in, where a broadcast can stand still."""
+
+    def setUp(self) -> None:
+        self.one = LibmpvEngine(picture_first=True)
+        self.one._mpv = Talker()
+        self.loaded: list = []
+        self.one._play = lambda url, *rest: self.loaded.append((url, *rest)) or len(self.loaded)
+        self.wanted: list = []
+        self.one.surfaceWanted.connect(lambda: self.wanted.append(True))
+        self.one.set_video(True)
+
+    def test_a_file_waits_for_it_and_is_then_loaded_as_it_was_asked_for(self) -> None:
+        self.one.load("sound", 40.0, video="picture", subtitle="words")
+        self.assertEqual((self.loaded, self.wanted), ([], [True]))
+        self.one.render_ready(True)
+        self.assertEqual(self.loaded, [("sound", "replace", 40.0, "picture", "words")])
+        self.assertFalse(self.one._patience.isActive())
+        # From then on there is nothing to wait for.
+        self.one.load("next")
+        self.assertEqual([url for url, *_ in self.loaded], ["sound", "next"])
+
+    def test_only_the_last_one_asked_for_is_loaded_and_none_once_stopped(self) -> None:
+        self.one.load("first")
+        self.one.load("second")
+        self.one.stop()
+        self.one.load("third")
+        self.one.render_ready(True)
+        self.assertEqual([url for url, *_ in self.loaded], ["third"])
+        self.one._can_render = False
+        self.one.load("fourth")
+        self.one.stop()
+        self.one.render_ready(True)
+        self.assertEqual([url for url, *_ in self.loaded], ["third"])
+
+    def test_where_nothing_ever_draws_it_plays_all_the_same(self) -> None:
+        self.one.load("first")
+        self.one._patience.timeout.emit()
+        self.one.load("second")
+        self.assertEqual([url for url, *_ in self.loaded], ["first", "second"])
+
+    def test_nor_does_it_wait_for_one_that_could_not_be_built(self) -> None:
+        self.one.load("first")
+        self.one.render_failed("no")
+        self.assertEqual([url for url, *_ in self.loaded], ["first"])
+
+    def test_the_music_never_waits(self) -> None:
+        self.one._picture_first = False
+        self.one.load("song", video="picture")
+        self.assertEqual([url for url, *_ in self.loaded], ["song"])
+
+
 class Talker:
     """Stands in for the player and keeps what it was told.
 

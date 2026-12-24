@@ -139,10 +139,16 @@ WAITING_WORDS = "Waiting for the stream"
 # A stream said to be on that still would not open is tried again after this
 # long, this often. Its first moments can be like that.
 WAIT_AGAIN_MS, WAIT_TRIES = 15_000, 4
-# Its sound is there about a second before its first frame, MEASURED, and the
-# picture waited in stays up for that long. No longer than this, in seconds of
-# the stream, for one that has no picture at all.
+# Its sound is there a moment before its first frame, and the picture waited in
+# stays up for that long. No longer than this, in seconds of the stream, for
+# one that has no picture at all.
 LINGER_S = 5.0
+
+# How long after a press the player is made ready, which the first video after
+# Weave started needs. Building what it draws through holds the painting up for
+# a moment, so not while the page is still on its way in, and long before the
+# address has been found.
+READY_AFTER_MS = 600
 
 # The pictures the bar shows under the pointer come as sheets of frames, in
 # several sizes. Nothing wider than this is taken, which is about what the box
@@ -596,7 +602,8 @@ class VideoPlayer(QObject):
         super().__init__(parent)
         self._cfg = cfg
         self._db = db
-        self._engine = engine if engine is not None else LibmpvEngine(self, options=OPTIONS)
+        self._engine = engine if engine is not None else LibmpvEngine(
+            self, options=OPTIONS, picture_first=True)
         self._queue: list[dict] = []
         self._at = -1
         self._pos = 0.0
@@ -682,6 +689,10 @@ class VideoPlayer(QObject):
         self._engine.eofChanged.connect(self._on_eof)
         self._engine.videoChanged.connect(self._on_video)
         self._engine.gone.connect(self._on_engine_gone)
+        self._ready = QTimer(self)
+        self._ready.setSingleShot(True)
+        self._ready.setInterval(READY_AFTER_MS)
+        self._ready.timeout.connect(self._engine.ensure)
 
         # Several position reports a second, and writing each would be a write
         # to the database several times a second. Kept between, written here.
@@ -1285,6 +1296,7 @@ class VideoPlayer(QObject):
         self._leave_the_wait()
         self._stop_lingering()
         self._stop_finder()
+        self._ready.start()
         self._ended = False
         self._caption_shown = ""
         if not again:
@@ -2007,6 +2019,8 @@ class VideoPlayer(QObject):
         self._keeper.stop()
         self._notice.stop()
         self._again.stop()
+        # A player made ready now would be made after it was closed.
+        self._ready.stop()
         running = [*self._finders, *self._segment_finders]
         for finder in running:
             if finder.isRunning():
