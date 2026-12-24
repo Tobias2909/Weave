@@ -182,7 +182,8 @@ Item {
     readonly property bool twitch: (Video.track.login || "") !== ""
     readonly property var tabs: twitch ? []
         : [{ name: "video", label: "Video" }, { name: "recommended", label: "Recommended" }]
-          .concat(Video.isLive ? [] : [{ name: "comments", label: "Comments" }])
+          .concat(Video.isLive || Video.waiting ? []
+                                                : [{ name: "comments", label: "Comments" }])
     // On every tab but the video's the picture sits small in a corner, so the
     // video stays in sight while the rest of the page is about it.
     readonly property bool small: tab !== "video" && !cinema
@@ -251,11 +252,13 @@ Item {
 
     // Whether the controls are up. While the picture is in a page, the
     // pointer being over it brings them and a still pointer takes them away
-    // again after a moment; paused, or with nothing playing, they stay. While
+    // again after a moment; paused, or with nothing playing, they stay, though
+    // not over a stream waited for, which has a sheet of its own there. While
     // the screen is filled the window decides, the way it does for the music.
     property bool pointerOverPicture: false
     property bool controlsRest: false
-    readonly property bool controlsUp: !Video.playing || Video.ended || controls.menuOpen
+    readonly property bool controlsUp: (!Video.playing && !Video.waiting) || Video.ended
+                                       || controls.menuOpen
                                        || (page.cinema ? page.chromeAwake
                                                        : (page.pointerOverPicture
                                                           && !page.controlsRest))
@@ -428,8 +431,11 @@ Item {
                                         id: toMpv
                                         objectName: "watchingPlayInMpv"
                                         visible: App.mpvFound
-                                        text: "Play in mpv"
-                                        hint: "Hand this video to mpv from where it is now"
+                                                 && (!Video.waiting || App.mpvWaits)
+                                        text: Video.waiting ? "Wait in mpv" : "Play in mpv"
+                                        hint: Video.waiting
+                                              ? "Have mpv wait for this stream instead"
+                                              : "Hand this video to mpv from where it is now"
                                         onClicked: App.watchInMpv()
                                     }
                                 }
@@ -471,7 +477,10 @@ Item {
                                     text: {
                                         var bits = []
                                         var d = App.watchDetail
-                                        if (Video.isLive) {
+                                        if (Video.waiting) {
+                                            if (d.startsText)
+                                                bits.push("Starts " + d.startsText)
+                                        } else if (Video.isLive) {
                                             if (d.watchingExact)
                                                 bits.push(d.watchingExact + " watching")
                                             if (d.liveSince)
@@ -939,8 +948,28 @@ Item {
                 BusyWord {
                     objectName: "watchingOpening"
                     anchors.centerIn: parent
-                    visible: Video.loading && !Video.videoShowing
+                    visible: Video.loading && !Video.videoShowing && !Video.waitingPicture
                     text: "Opening the video"
+                }
+
+                // Over all of that while an announced stream is waited for, and
+                // faded off the stream once it is there.
+                WaitingPicture {
+                    objectName: "watchingWaiting"
+                    anchors.fill: parent
+                    opacity: Video.waitingPicture ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        NumberAnimation { duration: 320; easing.type: Easing.InOutQuad }
+                    }
+                    picture: Video.track.thumbnail ? Video.track.thumbnail : ""
+                    widePicture: Video.track.wide ? Video.track.wide : ""
+                    title: Video.track.title ? Video.track.title : ""
+                    channel: Video.track.channel ? Video.track.channel : ""
+                    startsAt: Video.waitingStart
+                    words: Video.waitingWords
+                    compact: page.corner || frame.glide > 0.5
+                    effects: page.effects
                 }
 
                 // Whether the pointer is anywhere over the picture, the controls
@@ -1241,6 +1270,8 @@ Item {
 
                     CornerButton {
                         objectName: "watchCornerPause"
+                        // Nothing to pause while a stream is waited for.
+                        visible: !Video.waiting
                         anchors.centerIn: parent
                         width: 46
                         height: 46
@@ -1258,6 +1289,7 @@ Item {
                     Label {
                         objectName: "watchCornerTime"
                         textFormat: Text.PlainText
+                        visible: !Video.waiting
                         anchors.left: parent.left
                         anchors.bottom: parent.bottom
                         anchors.margins: 9

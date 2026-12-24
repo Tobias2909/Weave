@@ -134,6 +134,16 @@ LIVE_JUMP_S = 2.5
 LIVE_EDGE_MARGIN_S = 1.0
 LIVE_REACH_SLACK_S = 2.0
 
+# What stands in the place of the time left once it is up, or nobody knows it.
+WAITING_WORDS = "Waiting for the stream"
+# A stream said to be on that still would not open is tried again after this
+# long, this often. Its first moments can be like that.
+WAIT_AGAIN_MS, WAIT_TRIES = 15_000, 4
+# Its sound is there about a second before its first frame, MEASURED, and the
+# picture waited in stays up for that long. No longer than this, in seconds of
+# the stream, for one that has no picture at all.
+LINGER_S = 5.0
+
 # The pictures the bar shows under the pointer come as sheets of frames, in
 # several sizes. Nothing wider than this is taken, which is about what the box
 # under the pointer shows them at.
@@ -564,6 +574,12 @@ class VideoPlayer(QObject):
     # How far behind its present a broadcast is.
     behindChanged = Signal()
     cornerChanged = Signal()
+    # Whether an announced stream is waited for here, and what stands over its
+    # picture meanwhile.
+    waitingChanged = Signal()
+    # The wait is over, for which stream and why: "on" when the stream took
+    # over, "other" when another video did, "closed" when it was taken away.
+    waitOver = Signal(str, str)
     # A video has begun to play. The music gives way to it here.
     started = Signal(str)
     # Nothing is playing any more and nothing is about to: the queue ran out or
@@ -685,6 +701,22 @@ class VideoPlayer(QObject):
         self._live_watch = QTimer(self)
         self._live_watch.setInterval(LIVE_EVERY_MS)
         self._live_watch.timeout.connect(self._look_at_live)
+        # The stream waited for is an entry of the queue marked as waiting.
+        # Whether it is being opened in the picture's place, whether the player
+        # has begun on it, how often that was tried, and whether it is on the
+        # air or already over and there to be watched.
+        self._opening = False
+        self._begun = False
+        self._tries = 0
+        # Playing, with its first frame still to come, and from which second.
+        self._lingers = False
+        self._arrived_at = 0.0
+        self._opens_live = True
+        self._wait_words = WAITING_WORDS
+        self._again = QTimer(self)
+        self._again.setSingleShot(True)
+        self._again.setInterval(WAIT_AGAIN_MS)
+        self._again.timeout.connect(self._open_waited)
 
     # ---- what QML reads --------------------------------------------------
 
@@ -701,13 +733,27 @@ class VideoPlayer(QObject):
         return dict(self._current())
 
     def _get_playing(self) -> bool:
-        return bool(self._current()) and not self._paused and not self._idle and not self._ended
+        return (bool(self._current()) and not self._paused and not self._idle
+                and not self._ended and not self._get_waiting())
 
     def _get_loading(self) -> bool:
         return bool(self._current()) and (self._finding or self._buffering)
 
     def _get_has_queue(self) -> bool:
         return bool(self._queue)
+
+    def _get_waiting(self) -> bool:
+        return bool(self._current().get("waiting"))
+
+    def _get_waiting_start(self) -> int:
+        """When the stream waited for is to begin, for the time left, or 0
+        where words stand in its place."""
+        if self._opening or not self._get_waiting():
+            return 0
+        return int(self._current().get("starts_at") or 0)
+
+    def _get_waiting_words(self) -> str:
+        return "Opening the stream" if self._opening or self._lingers else self._wait_words
 
     def _get_is_live(self) -> bool:
         return bool(self._current().get("live"))
@@ -927,6 +973,13 @@ class VideoPlayer(QObject):
     buffered = Property("QVariantList", _get_buffered, notify=bufferChanged)
     behindLive = Property(int, _get_behind, notify=behindChanged)
     cornerWidth = Property(int, lambda self: self._corner_width, notify=cornerChanged)
+    waiting = Property(bool, _get_waiting, notify=waitingChanged)
+    waitingPicture = Property(bool, lambda self: self._get_waiting() or self._lingers,
+                              notify=waitingChanged)
+    waitingKey = Property(str, lambda self: str(self._current().get("key") or "")
+                          if self._get_waiting() else "", notify=waitingChanged)
+    waitingStart = Property(int, _get_waiting_start, notify=waitingChanged)
+    waitingWords = Property(str, _get_waiting_words, notify=waitingChanged)
     sponsorCategories = Property("QVariantList", _get_sponsor_categories,
                                  notify=sponsorChanged)
 
@@ -990,8 +1043,10 @@ class VideoPlayer(QObject):
             return
         if index == self._at:
             if index + 1 < len(self._queue):
-                del self._queue[index]
+                waited = self._queue.pop(index)
                 self.queueChanged.emit()
+                if waited.get("waiting"):
+                    self._end_wait(waited["key"], "closed")
                 self._start_current()
             else:
                 self.stop()
@@ -1052,6 +1107,8 @@ class VideoPlayer(QObject):
         self._keep_position()
         self._stop_finder()
         self._engine.stop()
+        waited = self.waitingKey
+        self._stop_lingering()
         had = bool(self._queue)
         self._queue = []
         self._at = -1
@@ -1065,8 +1122,139 @@ class VideoPlayer(QObject):
         self.trackChanged.emit()
         self.stateChanged.emit()
         self.progressChanged.emit()
-        if had:
+        if waited:
+            # Nothing had begun, so nothing has stopped either.
+            self._end_wait(waited, "closed")
+        elif had:
             self.stopped.emit()
+
+    # ---- waiting for a stream that has not begun -------------------------
+    #
+    # An announced stream has nothing to play yet, so its entry is marked as
+    # waiting and held in the queue's place with nothing loaded. The page draws
+    # its picture and the time left over the empty surface, and once the stream
+    # is on the same entry is played like any other.
+
+    def wait_for(self, item: dict, starts_at: int | None) -> None:
+        """Wait for this one here, in the place of whatever plays."""
+        if self.waitingKey == item["key"]:
+            return
+        played = bool(self._current()) and not self._ended and not self._get_waiting()
+        self.play_now(dict(item, live=False, waiting=True, starts_at=starts_at))
+        if played:
+            # The music it had held back comes back until the stream begins.
+            self.stopped.emit()
+
+    def _hold(self) -> None:
+        """The current entry waits, so nothing plays."""
+        self._engine.stop()
+        self._again.stop()
+        self._opening = False
+        self._tries = 0
+        self._wait_words = WAITING_WORDS
+        self._paused = True
+        self._finding = False
+        self._forget_live()
+        self._look_at_buffer()
+        trace.mark("video_waiting", key=self.waitingKey)
+        self._say_wait()
+        self.progressChanged.emit()
+        self.extrasChanged.emit()
+
+    def _say_wait(self) -> None:
+        self.waitingChanged.emit()
+        self.trackChanged.emit()
+        self.stateChanged.emit()
+
+    def set_start(self, starts_at: int | None) -> None:
+        """The start of the one waited for, as it is known now."""
+        entry = self._current()
+        if entry.get("waiting") and entry.get("starts_at") != starts_at:
+            entry["starts_at"] = starts_at
+            self.waitingChanged.emit()
+
+    def say(self, words: str) -> None:
+        """Words in the place of the time left, for a stream not coming."""
+        entry = self._current()
+        if entry.get("waiting"):
+            entry["starts_at"] = None
+            self._wait_words = words
+            self.waitingChanged.emit()
+
+    def go(self, live: bool = True) -> None:
+        """The stream is on, or was and is there to be watched. Play it in
+        the picture's place."""
+        if (not self._get_waiting() or self._opening or self._again.isActive()
+                or self._tries >= WAIT_TRIES):
+            return
+        self._opens_live = bool(live)
+        self._open_waited()
+
+    def _open_waited(self) -> None:
+        entry = self._current()
+        if not entry.get("waiting"):
+            return
+        self._opening, self._begun = True, False
+        self._tries += 1
+        entry["live"] = self._opens_live
+        trace.mark("video_wait_opening", key=entry["key"], tries=self._tries)
+        self.waitingChanged.emit()
+        self._start_current()
+
+    def _arrived(self) -> None:
+        """The first of it is here, so it plays like any other from now on.
+        Only now does anybody hear of a start: the player begins on an address
+        it may still fail to open."""
+        entry = self._current()
+        entry.pop("starts_at", None)
+        entry.pop("waiting", None)
+        key = entry.get("key", "")
+        trace.mark("video_started", key=key)
+        self._lingers = not self._showing
+        self._end_wait(key, "on")
+        self.stateChanged.emit()
+        self.started.emit(key)
+
+    def _stop_lingering(self) -> None:
+        if self._lingers:
+            self._lingers = False
+            self.waitingChanged.emit()
+
+    def _not_yet(self) -> None:
+        """Said to be on, and it would not open. The picture stands on."""
+        self._stop_finder()
+        self._engine.stop()
+        self._opening = False
+        self._finding = False
+        self._paused = True
+        self._current()["live"] = False
+        self._forget_live()
+        if self._tries >= WAIT_TRIES:
+            self.say("The stream would not open")
+        else:
+            self._again.start()
+        self._say_wait()
+
+    def _end_wait(self, key: str, why: str) -> None:
+        self._again.stop()
+        self._opening = False
+        self.waitingChanged.emit()
+        trace.mark("video_wait_over", key=key, why=why)
+        self.waitOver.emit(key, why)
+
+    def _leave_the_wait(self) -> None:
+        """Another entry was gone on to, so nothing waits here any more. The
+        one that did leaves the queue: it is not one that was played."""
+        entry = self._current()
+        for place, one in enumerate(self._queue):
+            if one.get("waiting") and one is not entry:
+                del self._queue[place]
+                if place < self._at:
+                    self._at -= 1
+                self.queueChanged.emit()
+                # The same stream pressed again once it was on is that stream.
+                self._end_wait(one["key"], "on" if one["key"] == entry.get("key") else "other")
+                return
 
     # ---- playing ---------------------------------------------------------
 
@@ -1093,6 +1281,8 @@ class VideoPlayer(QObject):
         entry = self._current()
         if not entry:
             return
+        self._leave_the_wait()
+        self._stop_lingering()
         self._stop_finder()
         self._ended = False
         self._caption_shown = ""
@@ -1105,6 +1295,9 @@ class VideoPlayer(QObject):
             self._skipping = ("", 0.0)
             self._here = None
             self._drop_notice()
+            if entry.get("waiting") and not self._opening:
+                self._hold()
+                return
             self._ask_segments(entry)
         key = entry.get("key", "")
         height = self._height()
@@ -1206,12 +1399,18 @@ class VideoPlayer(QObject):
     def _on_failed(self, key: str, said: str) -> None:
         if key != self._current().get("key"):
             return
+        if self._opening:
+            self._not_yet()
+            return
         self._finding = False
         self.stateChanged.emit()
         self.failed.emit(said)
 
     def _on_gone(self, key: str) -> None:
         if key != self._current().get("key"):
+            return
+        if self._opening:
+            self._not_yet()
             return
         self._finding = False
         self.stateChanged.emit()
@@ -1233,6 +1432,9 @@ class VideoPlayer(QObject):
         # Whatever was reported before belonged to the file before.
         self._live_since = None
         entry = self._current()
+        if self._opening:
+            self._begun = True
+            return
         if entry and self._quiet == entry.get("key"):
             self._quiet = ""
             return
@@ -1241,6 +1443,14 @@ class VideoPlayer(QObject):
             self.started.emit(entry.get("key", ""))
 
     def _on_position(self, seconds: float) -> None:
+        if self._get_waiting():
+            if not self._begun or not self._opening:
+                # A last word about the video before it.
+                return
+            self._arrived_at = float(seconds)
+            self._arrived()
+        elif self._lingers and seconds - self._arrived_at > LINGER_S:
+            self._stop_lingering()
         self._pos = float(seconds)
         if self._live_since is None and self._get_is_live():
             self._live_since = (time.monotonic(), self._pos)
@@ -1262,6 +1472,10 @@ class VideoPlayer(QObject):
 
     def _on_idle(self, idle: bool) -> None:
         self._idle = bool(idle)
+        if self._idle and self._opening and self._begun:
+            # Begun on, and given up without a moment of it.
+            self._not_yet()
+            return
         self.stateChanged.emit()
 
     def _on_buffering(self, buffering: bool) -> None:
@@ -1270,15 +1484,21 @@ class VideoPlayer(QObject):
 
     def _on_video(self, showing: bool) -> None:
         self._showing = bool(showing)
+        if self._showing:
+            if self._opening and self._begun:
+                self._arrived()
+            self._stop_lingering()
         self.videoChanged.emit()
 
     def _on_engine_gone(self, why: str) -> None:
+        if self._opening:
+            self._not_yet()
         self._finding = False
         self.stateChanged.emit()
         self.failed.emit(why)
 
     def _on_eof(self, reached: bool) -> None:
-        if not reached or not self._current():
+        if not reached or not self._current() or self._get_waiting():
             return
         entry = self._current()
         key = entry.get("key", "")
@@ -1346,7 +1566,7 @@ class VideoPlayer(QObject):
 
     @Slot()
     def toggle(self) -> None:
-        if not self._current():
+        if not self._current() or self._get_waiting():
             return
         if self._ended:
             self.replay()
@@ -1366,7 +1586,8 @@ class VideoPlayer(QObject):
         if held == self._held_fast:
             return held
         if held:
-            if not self._current() or self._get_is_live() or self._ended or self._finding:
+            if (not self._current() or self._get_is_live() or self._ended or self._finding
+                    or self._get_waiting()):
                 return False
             self._held_fast = True
             self._held_from_pause = self._paused
@@ -1383,7 +1604,7 @@ class VideoPlayer(QObject):
 
     @Slot(bool)
     def setPaused(self, paused: bool) -> None:
-        if not self._current():
+        if not self._current() or self._get_waiting():
             return
         self._paused = bool(paused)
         self._engine.set_pause(self._paused)
@@ -1495,7 +1716,7 @@ class VideoPlayer(QObject):
 
     @Slot(float)
     def seekTo(self, seconds: float) -> None:
-        if not self._current() or self._get_is_live():
+        if not self._current() or self._get_is_live() or self._get_waiting():
             return
         seconds = max(0.0, float(seconds))
         if self._dur > 0:
@@ -1569,7 +1790,8 @@ class VideoPlayer(QObject):
         # Weighed against the ceiling the one playing was fetched under, not
         # the one in force before the pick: Auto's moves with the screen the
         # window is on, and nothing is fetched again when it does.
-        if self._height() != self._under and self._would_change():
+        if (self._height() != self._under and not self._get_waiting()
+                and self._would_change()):
             self._fetch_again()
 
     def _would_change(self) -> bool:
@@ -1776,6 +1998,7 @@ class VideoPlayer(QObject):
         self._keep_position()
         self._keeper.stop()
         self._notice.stop()
+        self._again.stop()
         running = [*self._finders, *self._segment_finders]
         for finder in running:
             if finder.isRunning():

@@ -1733,7 +1733,7 @@ class AnnouncementCheck(Worker):
     The live check asks about an announcement until its time is known and then
     not again until that time has passed, which is enough for a card and not
     for an alarm: a stream put back an hour would ring an hour early. So the
-    ones with a reminder, and the one mpv is waiting for, are asked about again
+    ones with a reminder, and any that is waited for, are asked about again
     as their time comes near. When that is, is decided in `reminders`.
     """
 

@@ -514,6 +514,20 @@ class AskingYouTube(Case):
         # And it is noticed within half a minute of when it was due.
         self.assertTrue([one for one in asked if 0 <= one <= 30])
 
+    def test_two_waited_for_at_once_are_both_asked_about(self):
+        """One in mpv and one in the window."""
+        other = "yt:bbbbbbbbbbb"
+        for key in (KEY, other):
+            self.announce(key, NOON + 10 * MIN)
+            self.made.wait_for(key, key.split(":", 1)[1])
+            self.answer("upcoming", NOON + 10 * MIN)
+            self.launched.clear()
+        self.assertEqual(set(self.made._waited), {KEY, other})
+        self.made.stop_waiting(KEY)
+        self.assertEqual(set(self.made._waited), {other})
+        self.made.stop_waiting(KEY)
+        self.assertEqual(set(self.made._waited), {other})
+
     def test_setting_one_asks_and_the_answer_is_not_asked_for_again(self):
         self.announce()
         self.made.toggle(KEY)

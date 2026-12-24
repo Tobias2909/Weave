@@ -121,7 +121,9 @@ class _Watched:
 
     @property
     def hasQueue(self) -> bool:
-        return bool(self._video.hasQueue)
+        # One waiting for a stream to begin has nothing to play or pause yet,
+        # so the keys stay with the music until it does.
+        return bool(self._video.hasQueue) and not getattr(self._video, "waiting", False)
 
     def setVolume(self, value: int) -> None:
         self._video.setVolume(value)

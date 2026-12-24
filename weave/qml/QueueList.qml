@@ -169,7 +169,9 @@ ListView {
             Label {
                 textFormat: Text.PlainText
                 visible: queuedRow.playing && !queuedRow.compact
-                text: "▶  PLAYING"
+                // The window's player can also be waiting for a stream to
+                // begin; the music's has no such thing.
+                text: queued.player.waiting === true ? "WAITING" : "▶  PLAYING"
                 color: Theme.colors.accent
                 font.pixelSize: 10
                 font.letterSpacing: 1.1

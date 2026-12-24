@@ -119,6 +119,162 @@ class _Base(unittest.TestCase):
         return self.player.track.get("key")
 
 
+class WaitingForAStream(_Base):
+    """An announced stream holds the queue's place with nothing loaded, and is
+    played there once it is on."""
+
+    def setUp(self):
+        super().setUp()
+        self.starts, self.overs = [], []
+        self.player.started.connect(self.starts.append)
+        self.player.waitOver.connect(lambda key, why: self.overs.append((key, why)))
+
+    def wait(self, name="s", starts_at=5_000):
+        self.player.wait_for(video(name), starts_at)
+
+    def begins(self):
+        """mpv begins on the address, and has a first frame."""
+        self.engine.started.emit(CURRENT)
+        self.engine.idleChanged.emit(False)
+        self.assertEqual(self.starts, [], "an address begun on may still fail")
+        self.engine.videoChanged.emit(True)
+
+    def test_nothing_is_loaded_and_the_time_is_known(self):
+        self.wait()
+        self.assertEqual((self.keys(), self.engine.only("load"), self.finding[1:]),
+                         (["yt:s"], [], []))
+        player = self.player
+        self.assertEqual((player.waiting, player.waitingKey, player.waitingStart),
+                         (True, "yt:s", 5_000))
+        self.assertEqual((player.playing, player.isLive, player.loading, self.starts, self.stops),
+                         (False, False, False, [], []))
+        player.set_start(6_000)
+        self.assertEqual(player.waitingStart, 6_000)
+        player.say("The stream was called off")
+        self.assertEqual((player.waitingStart, player.waitingWords),
+                         (0, "The stream was called off"))
+
+    def test_once_it_is_on_it_plays_and_the_picture_stays_until_then(self):
+        self.wait()
+        self.player.go()
+        self.assertEqual(self.engine.only("load")[-1][1], "https://sound.example/yt:s")
+        self.assertEqual((self.player.waiting, self.player.waitingWords, self.player.isLive),
+                         (True, "Opening the stream", True))
+        self.begins()
+        self.assertEqual((self.starts, self.overs), (["yt:s"], [("yt:s", "on")]))
+        self.assertEqual((self.player.waiting, self.player.playing, self.player.isLive),
+                         (False, True, True))
+        self.assertNotIn("waiting", self.player.track)
+        # Heard again, as every look at the database says it.
+        self.player.go()
+        self.assertEqual(len(self.engine.only("load")), 1)
+
+    def test_the_picture_stays_until_the_first_frame(self):
+        """The sound is there about a second sooner, and what the picture
+        gave way to then was the small one of the card."""
+        for ends in (lambda: self.engine.videoChanged.emit(True),
+                     lambda: self.engine.positionChanged.emit(7106.0),
+                     lambda: self.player.play_now(video("a")),
+                     self.player.stop):
+            self.engine.videoChanged.emit(False)
+            self.wait()
+            self.assertTrue(self.player.waitingPicture)
+            self.player.go()
+            self.engine.started.emit(CURRENT)
+            # A broadcast's own clock, which does not begin at nothing.
+            self.engine.positionChanged.emit(7100.0)
+            self.assertEqual(
+                (self.player.waiting, self.player.waitingPicture, self.player.waitingWords),
+                (False, True, "Opening the stream"))
+            self.engine.positionChanged.emit(7101.0)
+            self.assertTrue(self.player.waitingPicture)
+            ends()
+            self.assertFalse(self.player.waitingPicture)
+            self.player.stop()
+
+    def test_one_already_over_is_played_as_a_video(self):
+        self.wait()
+        self.player.go(live=False)
+        self.begins()
+        self.assertFalse(self.player.isLive)
+
+    def test_one_that_will_not_open_is_tried_again_and_not_for_ever(self):
+        self.wait()
+        ways = (lambda: self.player._on_failed("yt:s", "This live event will begin shortly"),
+                lambda: self.player._on_gone("yt:s"),
+                lambda: (self.engine.started.emit(CURRENT), self.engine.idleChanged.emit(False),
+                         self.engine.idleChanged.emit(True)),
+                lambda: self.engine.gone.emit("no player"))
+        for number, fail in enumerate(ways, 1):
+            self.player.go()
+            self.assertEqual(self.player._tries, number)
+            fail()
+            self.assertEqual((self.player.waiting, self.player.isLive, self.player.loading),
+                             (True, False, False), number)
+            # Asked for again meanwhile, the next try still waits its turn.
+            self.player.go()
+            self.assertEqual(self.player._tries, number)
+            self.player._again.stop()
+        self.player.go()
+        self.assertEqual((self.player._tries, self.player.waitingWords),
+                         (4, "The stream would not open"))
+        self.assertEqual((self.starts, self.overs), ([], []))
+
+    def test_another_video_ends_it_and_it_leaves_the_queue(self):
+        self.player.add_item(video("a"))
+        self.wait()
+        self.player.add_item(video("b"))
+        self.player.play_list([video("c"), video("d")])
+        self.assertEqual(self.keys(), ["yt:a", "yt:c", "yt:d", "yt:b"])
+        self.assertEqual((self.playing(), self.overs), ("yt:c", [("yt:s", "other")]))
+        self.assertFalse(self.player.waiting)
+
+    def test_a_second_stream_takes_the_first_ones_place(self):
+        self.wait("s")
+        self.wait("t")
+        self.assertEqual((self.keys(), self.player.waitingKey, self.overs),
+                         (["yt:t"], "yt:t", [("yt:s", "other")]))
+        self.wait("t")
+        self.assertEqual(self.keys(), ["yt:t"])
+
+    def test_the_same_stream_pressed_once_it_is_on_is_that_stream(self):
+        self.wait()
+        self.player.play_now(video("s", live=True))
+        self.assertEqual((self.keys(), self.overs), (["yt:s"], [("yt:s", "on")]))
+
+    def test_taken_away_it_is_over(self):
+        self.wait()
+        self.player.stop()
+        self.assertEqual((self.keys(), self.overs), ([], [("yt:s", "closed")]))
+        self.wait("t")
+        self.player.add_item(video("a"))
+        self.player.removeFromQueue(0)
+        self.assertEqual((self.playing(), self.overs[1:]), ("yt:a", [("yt:t", "closed")]))
+        self.assertEqual(self.stops, [], "nothing had played, so no music comes back for it")
+
+    def test_the_video_before_it_stops_and_its_last_words_are_not_the_streams(self):
+        self.player.play_now(video("a"))
+        self.engine.started.emit(CURRENT)
+        self.wait()
+        self.assertEqual((self.engine.calls[-1], len(self.stops)), (("stop",), 1))
+        for _ in range(2):
+            self.engine.positionChanged.emit(77.0)
+            self.engine.eofChanged.emit(True)
+            self.assertEqual((self.player.waiting, self.player.seconds), (True, 0.0))
+            self.player.go()
+        self.assertEqual(self.starts, ["yt:a"])
+
+    def test_the_controls_have_nothing_to_move(self):
+        self.wait()
+        before = list(self.engine.calls)
+        self.player.toggle()
+        self.player.setPaused(False)
+        self.player.nudgeSeek(1)
+        self.player.setQuality(720)
+        self.assertFalse(self.player.holdFast(True))
+        self.assertEqual((self.engine.calls, self.player.seconds), (before, 0.0))
+
+
 class TheQueue(_Base):
     def test_the_first_press_plays_it(self):
         self.player.play_now(video("a"))

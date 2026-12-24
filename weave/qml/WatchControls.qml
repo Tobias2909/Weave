@@ -20,6 +20,8 @@ Item {
 
     readonly property int rowHeight: big ? 38 : 30
     readonly property bool live: Video.isLive
+    // A stream waited for has nothing to play, to wind or to hurry yet.
+    readonly property bool waiting: Video.waiting
     height: big ? 132 : 104
 
     // How far up from the foot of the picture the controls reach, which is
@@ -332,6 +334,7 @@ Item {
 
         ControlButton {
             objectName: "watchPlayButton"
+            visible: !controls.waiting
             text: Video.playing ? "❚❚" : "▶"
             hint: Video.playing ? "Pause" : "Play"
             fontSize: controls.big ? 18 : 15
@@ -430,7 +433,7 @@ Item {
         // Red at the broadcast's present, grey behind it, and then a way back.
         Rectangle {
             objectName: "watchLiveMark"
-            visible: controls.live
+            visible: controls.live && !controls.waiting
             anchors.verticalCenter: parent.verticalCenter
             width: liveWord.implicitWidth + 14
             height: controls.big ? 24 : 20
@@ -488,7 +491,7 @@ Item {
         Label {
             objectName: "watchClock"
             textFormat: Text.PlainText
-            visible: !controls.live
+            visible: !controls.live && !controls.waiting
             anchors.verticalCenter: parent.verticalCenter
             leftPadding: 4
             text: controls.clock(Video.seconds) + " / " + controls.clock(Video.length)
@@ -519,7 +522,7 @@ Item {
         ControlButton {
             id: speedButton
             objectName: "watchSpeed"
-            visible: !controls.live
+            visible: !controls.live && !controls.waiting
             text: controls.speedText(Video.speed)
             hint: "Speed"
             onPressed: speedMenu.open()

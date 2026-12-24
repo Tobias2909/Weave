@@ -1780,7 +1780,8 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Space"
-        enabled: App.viewKind === "watching" && Video.hasQueue && !root.typingSomewhere
+        enabled: App.viewKind === "watching" && Video.hasQueue && !Video.waiting
+                 && !root.typingSomewhere
         onActivated: Video.toggle()
     }
     Shortcut {
@@ -1809,8 +1810,9 @@ ApplicationWindow {
         onActivated: Video.toggleMute()
     }
     // A reminder that rings opens its list by itself. Not over a video that
-    // fills the screen: the desktop says it there, and the list is waiting
-    // when the screen is left. The window is never pulled to the front.
+    // fills the screen: a small box says it there, and the desktop, and the
+    // list is waiting when the screen is left. The window is never pulled to
+    // the front.
     property bool bellWaiting: false
     function showBell() {
         if (root.visibility === Window.FullScreen) {
@@ -1821,7 +1823,27 @@ ApplicationWindow {
         bellList.open()
         bellList.showFirst()
     }
-    onVisibilityChanged: if (root.bellWaiting && visibility !== Window.FullScreen) root.showBell()
+    onVisibilityChanged: {
+        if (root.visibility === Window.FullScreen)
+            return
+        saidBox.drop()
+        if (root.bellWaiting)
+            root.showBell()
+    }
+    SaidBox {
+        id: saidBox
+        objectName: "saidBox"
+        // Over the page that fills the screen and everything on it.
+        z: 60
+        unit: parent.height / 1080
+    }
+    Connections {
+        target: App
+        function onSaidOverPicture(heading, words) {
+            if (root.visibility === Window.FullScreen)
+                saidBox.say(heading, words)
+        }
+    }
     Connections {
         target: Reminders
         function onRang() { root.showBell() }
@@ -1897,7 +1919,8 @@ ApplicationWindow {
     // whatever else might want it and do nothing visible in return.
     Shortcut {
         sequence: "Space"
-        enabled: Audio.hasQueue && !root.typingSomewhere && App.viewKind !== "watching"
+        enabled: Audio.hasQueue && !root.typingSomewhere
+                 && (App.viewKind !== "watching" || Video.waiting)
         onActivated: Audio.toggle()
     }
 
@@ -3099,13 +3122,13 @@ ApplicationWindow {
         // there is the music's, and the same words would read as that one.
         ThemedMenuItem {
             objectName: "playNextEntry"
-            visible: App.videosInWeave && !App.pressIsMusic
+            visible: App.videosInWeave && !App.pressIsMusic && !root.menuAnnounced
             text: "Play next"
             onTriggered: { App.queueVideo(root.menuKey, true); videoMenu.dismiss() }
         }
         ThemedMenuItem {
             objectName: "addToQueueEntry"
-            visible: App.videosInWeave && !App.pressIsMusic
+            visible: App.videosInWeave && !App.pressIsMusic && !root.menuAnnounced
             text: "Add to queue"
             onTriggered: { App.queueVideo(root.menuKey, false); videoMenu.dismiss() }
         }
@@ -3114,18 +3137,38 @@ ApplicationWindow {
         // that.
         ThemedMenuItem {
             objectName: "playElsewhereEntry"
-            // Never mpv on a machine without one.
-            visible: !App.videosInWeave || App.mpvFound
+            // Never mpv on a machine without one, and never a stream that has
+            // nothing to play yet, which can only be waited for.
+            visible: !root.menuAnnounced && (!App.videosInWeave || App.mpvFound)
             text: App.videosInWeave ? "Play in mpv" : "Play in Weave"
             onTriggered: { App.playElsewhere(root.menuKey); videoMenu.dismiss() }
         }
+        // Waiting for a stream not begun, where videos play and then in the
+        // other place. At any time, unlike a plain press, which only does it
+        // shortly before the start and only where videos play.
         ThemedMenuItem {
             objectName: "waitEntry"
-            // At any time, unlike a plain press, which only does it shortly
-            // before the start.
-            visible: root.menuAnnounced && App.mpvWaits
-            text: "Open in mpv and wait"
-            onTriggered: { App.waitInMpv(root.menuKey); videoMenu.dismiss() }
+            visible: root.menuAnnounced && (App.videosInWeave || App.mpvWaits)
+            text: App.videosInWeave ? "Open in Weave and wait" : "Open in mpv and wait"
+            onTriggered: {
+                if (App.videosInWeave)
+                    App.waitInWeave(root.menuKey)
+                else
+                    App.waitInMpv(root.menuKey)
+                videoMenu.dismiss()
+            }
+        }
+        ThemedMenuItem {
+            objectName: "waitElsewhereEntry"
+            visible: root.menuAnnounced && (!App.videosInWeave || App.mpvWaits)
+            text: App.videosInWeave ? "Open in mpv and wait" : "Open in Weave and wait"
+            onTriggered: {
+                if (App.videosInWeave)
+                    App.waitInMpv(root.menuKey)
+                else
+                    App.waitInWeave(root.menuKey)
+                videoMenu.dismiss()
+            }
         }
         ThemedMenuItem {
             objectName: "reminderEntry"

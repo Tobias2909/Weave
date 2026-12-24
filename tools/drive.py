@@ -1690,7 +1690,7 @@ class Smoke:
         # place videos play, drawn only where a press listens.
         # Waiting for a stream and the reminder come after them, and are drawn
         # only on a stream that has not begun.
-        wanted = ["Play in ", "Play next", "Add to queue", "Play in ", "Open in mpv and wait",
+        wanted = ["Play in ", "Play next", "Add to queue", "Play in ", "Open in ", "Open in ",
                   "Rem", "Hide this video", "Mark as", "Put channel in a group", "Put in a box", "Put in a music box",
                   "Share"]
         first = labels[:len(wanted)]
@@ -3060,6 +3060,7 @@ class Smoke:
         self.check("the cross stops it and the queue goes, and the corner with it",
                    not bridge._video.hasQueue and read(bridge, "viewKind") != "watching"
                    and not bool(read(corner, "visible")))
+        self.waiting_for_a_stream(bridge, window, plain[0])
         # A box plays one card at a press, and all of it from the bar.
         box_id = bridge.createBox("Walk box")
         for other in plain[:3]:
@@ -3418,6 +3419,91 @@ class Smoke:
         self.check("a live stream has no Comments tab, and a Twitch one no tabs at all",
                    live == ["Video", "Recommended"] and twitch is False,
                    f"live {live}, Twitch tabs shown {twitch}")
+
+    def waiting_for_a_stream(self, bridge, window, key: str) -> None:
+        """An announced stream sat down for on the page, with nothing playing
+        there until it begins, and the word of a reminder over a full screen."""
+        import re
+        import time as clock
+
+        from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, QPointF
+        from PySide6.QtTest import QTest
+
+        db, video = bridge._db, bridge._video
+        was = db.video(key)
+        db.set_upcoming(key, int(clock.time()) + 600)
+        bridge.selectGroup(-1)
+        bridge.reload()
+        settle(0.5)
+        QMetaObject.invokeMethod(window, "askAboutCard", Q_ARG("QVariant", key),
+                                 Q_ARG("QVariant", was["channel_key"]), Q_ARG("QVariant", False))
+        settle(0.3)
+        names = ("playNextEntry", "addToQueueEntry", "playElsewhereEntry", "waitEntry")
+        offered = [bool(read(find(window, name), "visible")) for name in names]
+        said = str(read(find(window, "waitEntry"), "text"))
+        find(window, "videoMenu").close()
+        settle(0.2)
+        self.check("the menu of a stream not begun offers to wait for it, and not to play it",
+                   offered == [False, False, False, True] and said == "Open in Weave and wait",
+                   f"{offered} {said}")
+        bridge.play(key)
+        settle(0.7)
+        sheet = find(window, "watchingWaiting")
+        big, small = find(window, "waitingBig"), find(window, "waitingSmall")
+        left = str(read(find(window, "waitingClock"), "text"))
+        self.check("a press shortly before the start opens the page with the time left on it",
+                   read(bridge, "viewKind") == "watching" and bool(read(sheet, "visible"))
+                   and bool(read(big, "visible")) and not read(small, "visible")
+                   and re.fullmatch(r"(9:5\d|10:00)", left) is not None, left)
+        self.check("under its title",
+                   read(find(window, "waitingTitle"), "text") == was["title"])
+        idle = [name for name in ("watchPlayButton", "watchClock", "watchSpeed", "watchingOpening")
+                if read(find(window, name), "visible")]
+        self.check("with nothing there to play, wind or hurry", idle == [], ", ".join(idle))
+        bridge.closeWatching()
+        settle(0.9)
+        self.check("in the corner only the time left is on its picture",
+                   bool(read(small, "visible")) and not read(big, "visible")
+                   and re.fullmatch(r"(9:5\d|10:00)",
+                                    str(read(find(window, "waitingSmallClock"), "text")))
+                   is not None and not read(find(window, "watchCornerPause"), "visible"))
+        video.set_start(int(clock.time()) - 5)
+        settle(0.4)
+        self.check("and words once the time is up",
+                   read(find(window, "waitingSmallClock"), "text") == "Waiting for the stream")
+        bridge.showWatching()
+        settle(0.5)
+
+        box = find(window, "saidBox")
+        bridge._say_over_a_video("yt:another", "Starts in 5 minutes", "Another stream")
+        settle(0.2)
+        self.check("a reminder has no box over a page, where its list opens",
+                   not read(box, "visible"))
+        call(window, "toggleCinema")
+        settle(0.5)
+        bridge._say_over_a_video(key, "Starts in 5 minutes", "The one waited for")
+        settle(0.2)
+        own = bool(read(box, "visible"))
+        bridge._say_over_a_video("yt:another", "Starts in 5 minutes", "Another stream")
+        settle(0.2)
+        self.check("over a full screen it has one, though not for the stream waited for",
+                   not own and bool(read(box, "visible"))
+                   and read(find(window, "saidWords"), "text") == "Another stream")
+        at = box.mapToScene(QPointF(box.width() / 2, box.height() / 2))
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(round(at.x()), round(at.y())))
+        settle(0.2)
+        self.check("which a press takes away", not read(box, "visible"))
+        call(window, "toggleCinema")
+        settle(0.4)
+        bridge.stopWatching()
+        settle(0.6)
+        self.check("the cross ends the waiting", not video.waiting and not read(sheet, "visible"))
+        with db.conn as conn:
+            conn.execute("UPDATE videos SET live_status=?, scheduled_at=? WHERE key=?",
+                         (was["live_status"], was["scheduled_at"], key))
+        bridge.reload()
+        settle(0.3)
 
     def where_presses_land_on_the_page(self, bridge, window, key: str) -> None:
         """Which item a real press on the video page reaches.

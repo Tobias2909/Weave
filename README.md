@@ -24,7 +24,7 @@ https://github.com/user-attachments/assets/b4aa9957-d64e-44dc-a9e8-4f8068d85e33
 * YouTube Premium quality whenever your account has it
 * A live bar with everyone streaming right now, Twitch and YouTube in one row
 * Reminders for announced YouTube streams, with an alarm before the start, and
-  `mpv` waits with a countdown until the stream begins
+  Weave or `mpv` waits with a countdown until the stream begins
 * A music player with the shelves of YouTube Music, a queue, favourites, boxes
   of songs, lyrics that follow the song and media keys
 * What YouTube recommends, your history and your playlists, each in its own

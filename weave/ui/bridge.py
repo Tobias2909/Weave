@@ -358,6 +358,9 @@ class Bridge(QObject):
     # The pages at the top of the sidebar are not the ones they were.
     placesChanged = Signal()
     waitingChanged = Signal()
+    # A heading and the words of a reminder, for a box over a picture that
+    # fills the screen.
+    saidOverPicture = Signal(str, str)
     # The video playing in the window changed, or what is known about it grew.
     watchChanged = Signal()
     # What the tabs of its page show: the comments, and what is being read.
@@ -4758,9 +4761,7 @@ class Bridge(QObject):
                     key, str(row.get("url") or ""), str(row.get("title") or ""),
                     announced=True):
                 return
-            if self._waits_already(key):
-                self.waitInMpv(key)
-            else:
+            if not self._sit_down_for(key):
                 self.openDetail(key)
             return
         if listen and self._view_kind == HISTORY and self._history_music:
@@ -4857,6 +4858,7 @@ class Bridge(QObject):
         video.factsChanged.connect(self.watchChanged.emit)
         video.trackChanged.connect(self._on_watch_track)
         video.queueChanged.connect(self._on_video_queue_changed)
+        video.waitOver.connect(self._on_wait_here_over)
         # A broadcast's viewers are counted again by the round that keeps the
         # live bar, and the page says the new count.
         self.liveChanged.connect(self._on_live_for_watch)
@@ -4880,9 +4882,9 @@ class Bridge(QObject):
         reminders.cardNote.connect(self._on_reminder_note)
         reminders.learned.connect(self._on_announcement_learned)
         reminders.calledOff.connect(self._on_called_off)
-        reminders.said.connect(self._say_over_mpv)
+        reminders.said.connect(self._say_over_a_video)
 
-    # ---- waiting for a stream in mpv ---------------------------------------
+    # ---- waiting for a stream, in mpv or in the window ---------------------
 
     def _can_wait(self) -> bool:
         """Whether mpv here can be handed a picture to wait in. A plain mpv
@@ -4894,13 +4896,45 @@ class Bridge(QObject):
     waitingKey = Property(str, lambda self: self._waiting.key if self._waiting else "",
                           notify=waitingChanged)
 
-    def _waits_already(self, key: str) -> bool:
-        """Whether a press on this card has mpv wait for it: videos go to mpv,
-        and the start is near enough to sit down for."""
-        if not self._can_wait() or self._plays_here(key):
-            return False
+    def _sit_down_for(self, key: str) -> bool:
+        """A press on an announced stream near enough to its start: wait for it
+        where videos play. Answers whether anything waits, which a plain mpv
+        cannot."""
         starts = (self._video_for_detail(key) or {}).get("scheduled_at")
-        return bool(starts) and int(starts) - int(time.time()) <= WAIT_FROM_S
+        if not starts or int(starts) - int(time.time()) > WAIT_FROM_S:
+            return False
+        if self._plays_here(key):
+            return self._wait_here(key)
+        if not self._can_wait():
+            return False
+        self.waitInMpv(key)
+        return True
+
+    @Slot(str)
+    def waitInWeave(self, key: str) -> None:
+        """The same on the page a video plays on: the stream's picture and the
+        time left, and the stream in its place once it is on."""
+        self._wait_here(key)
+
+    def _wait_here(self, key: str) -> bool:
+        if self._video is None or self._reminders is None or not self._keep_announced(key):
+            return False
+        if self._waiting is not None and self._waiting.key == key:
+            # Waited for twice, it would play twice.
+            self._set_card_note(key, "mpv is already waiting for it", clear_after_s=5)
+            return True
+        if self._video.waitingKey != key:
+            row = self._video_for_detail(key)
+            ext_id = key.split(":", 1)[1]
+            # The large picture, since the one a card has is small for a page.
+            wide = qml_source(f"https://i.ytimg.com/vi/{ext_id}/hq720.jpg")
+            self._video.wait_for(dict(self._video_item(key, "", row["title"], None, False),
+                                      wide=wide), row["scheduled_at"])
+            self._reminders.wait_for(key, ext_id)
+            self.openDetail(key)
+            self._set_status(f"waiting for {row['title']}")
+        self._set_view(WATCHING, -1)
+        return True
 
     @Slot(str)
     def waitInMpv(self, key: str) -> None:
@@ -4915,6 +4949,10 @@ class Bridge(QObject):
             self._reminders.add(key)
             self._set_card_note(key, "Reminder set, mpv is adding videos", clear_after_s=5)
             return
+        if self._video is not None and self._video.waitingKey == key:
+            # It goes over to mpv rather than being waited for twice.
+            self._video.stop()
+            self.closeWatching()
         row = self._video_for_detail(key)
         ext_id = key.split(":", 1)[1]
         if self._waiting.begin(key, ext_id, ids.watch_url("youtube", ext_id), row["title"],
@@ -4924,16 +4962,21 @@ class Bridge(QObject):
             self._set_status(f"mpv is waiting for {row['title']}")
 
     def _look_after_the_wait(self) -> None:
-        """What is known of the stream mpv waits for, told to mpv."""
+        """What is known of a stream waited for, told to whatever waits."""
         waiting = getattr(self, "_waiting", None)
-        if waiting is None or not waiting.key:
-            return
-        row = self._db.video(waiting.key) or {}
-        if row.get("live_status") == "is_upcoming":
-            waiting.set_start(row.get("scheduled_at"))
-        else:
-            # On, or already over and there to be watched.
-            waiting.go()
+        if waiting is not None and waiting.key:
+            row = self._db.video(waiting.key) or {}
+            if row.get("live_status") == "is_upcoming":
+                waiting.set_start(row.get("scheduled_at"))
+            else:
+                # On, or already over and there to be watched.
+                waiting.go()
+        if self._video is not None and self._video.waitingKey:
+            row = self._db.video(self._video.waitingKey) or {}
+            if row.get("live_status") == "is_upcoming":
+                self._video.set_start(row.get("scheduled_at"))
+            else:
+                self._video.go(live=row.get("live_status") == "is_live")
 
     def _on_wait_shown(self, key: str) -> None:
         """The picture is up in mpv. The panel shows the stream from here on,
@@ -4941,8 +4984,15 @@ class Bridge(QObject):
         self._set_starting("")
         self.openDetail(key)
 
+    def _on_wait_here_over(self, key: str, why: str) -> None:
+        self._reminders.stop_waiting(key)
+        if why == "other" and not self._reminders.isSet(key):
+            self._reminders.add(key)
+        elif why == "closed":
+            self._let_go_of_the_panel()
+
     def _on_wait_over(self, key: str, why: str) -> None:
-        self._reminders.stop_waiting()
+        self._reminders.stop_waiting(key)
         self._set_starting("")
         trace.mark("wait_over", key=key, why=why)
         if why == "other" and not self._reminders.isSet(key):
@@ -4952,13 +5002,19 @@ class Bridge(QObject):
             self._set_status("mpv did not come up to wait for the stream")
 
     def _on_called_off(self, key: str) -> None:
-        if self._waiting.key == key:
-            self._waiting.say("The stream was called off")
+        for waiting, waited_for in ((self._waiting, self._waiting.key),
+                                    (self._video, self._video.waitingKey if self._video else "")):
+            if waited_for == key:
+                waiting.say("The stream was called off")
 
-    def _say_over_mpv(self, key: str, heading: str, words: str) -> None:
-        """A reminder, said over another video in mpv as well. Not over the
-        stream itself, nor over the picture waiting for it."""
-        if self._mpv_running and not self._reminders.watching(key):
+    def _say_over_a_video(self, key: str, heading: str, words: str) -> None:
+        """A reminder, said over another video as well, in mpv and over one
+        that fills the screen here. Not over the stream itself, nor over the
+        picture waiting for it."""
+        if self._reminders.watching(key):
+            return
+        self.saidOverPicture.emit(heading, words)
+        if self._mpv_running:
             self._box.show(heading, words, str(self._theme.colors.get("accent") or "")
                            if self._theme is not None else "")
 
@@ -4989,6 +5045,8 @@ class Bridge(QObject):
         self.liveChanged.emit()
         if key == self._detail_key:
             self.detailChanged.emit()
+        if key == self._watch_key():
+            self.watchChanged.emit()
         self._look_after_the_wait()
 
     def attach_chat(self, chat) -> None:
@@ -5236,8 +5294,11 @@ class Bridge(QObject):
             return
         if self._audio is not None:
             self._audio.resume_after_video()
-        # Stopped for good rather than come to its end: the panel mirrored it,
-        # and mirrors nothing now, unless mpv is playing what it shows.
+        self._let_go_of_the_panel()
+
+    def _let_go_of_the_panel(self) -> None:
+        """Stopped for good rather than come to its end: the panel mirrored it,
+        and mirrors nothing now, unless mpv is playing what it shows."""
         if (self._video is not None and not self._video.hasQueue
                 and self._detail_key and self._detail_key != self._mpv_key):
             self._drop_detail()
@@ -5255,6 +5316,10 @@ class Bridge(QObject):
         entry = dict(self._video.track or {})
         key = entry.get("key") or ""
         if not key:
+            return
+        if self._video.waiting and self._can_wait() and self._keep_announced(key):
+            # Not begun yet, so mpv is given the waiting rather than the stream.
+            self.waitInMpv(key)
             return
         live = bool(entry.get("live"))
         seconds = 0 if live else int(self._video.seconds)
@@ -5533,9 +5598,9 @@ class Bridge(QObject):
         if upcoming:
             # Nothing to play yet rather than nothing to play any more, and the
             # row is left saying what it says, since it is still true.
-            if announced and self._waits_already(key):
-                self.waitInMpv(key)
+            if announced and self._sit_down_for(key):
                 return
+            self._elsewhere_key = ""
             self._set_notice("That stream has not started yet.", clear_after_s=6)
             self._set_status(f"{title} has not started yet")
             if announced:

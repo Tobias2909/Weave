@@ -367,6 +367,15 @@ class FollowingTheVideo(_Base):
         self.mpris.Play()
         self.assertEqual(self.video.calls, ["toggle"])
 
+    def test_a_stream_waited_for_leaves_them_with_the_music(self):
+        """There is nothing to pause until it begins."""
+        self.video.waiting = True
+        self.video.show(playing=False)
+        self.assertEqual(self.title(), "aaa")
+        self.video.waiting = False
+        self.video.show()
+        self.assertEqual(self.title(), "A walk on air")
+
     def test_stop_on_a_video_is_its_cross(self):
         self.video.show()
         self.mpris.Stop()

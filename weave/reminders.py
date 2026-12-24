@@ -34,8 +34,8 @@ LEAD_STATE = "reminder_lead_min"
 LEAD_MIN = 5
 LEADS = (0, 5, 10, 15, 30)
 
-# From how long before the start a press on the card has mpv wait for it, and
-# from when YouTube is asked every minute about the one waited for.
+# From how long before the start a press on the card waits for it, in mpv or in
+# the window, and from when YouTube is asked every minute about one waited for.
 WAIT_FROM_S = 1800
 # A streamer is a little late as a rule, so the first minutes after the start
 # are the ones in which it most likely begins.
@@ -86,9 +86,9 @@ def worth_asking(starts_at: int, checked_at: int | None, now: int, lead_s: int,
 
     Once a day while it is far off, then an hour, a quarter of an hour and a
     minute before the alarm. Past the start the live check asks, every round,
-    and one with a reminder comes first there. A stream mpv is waiting for is
-    asked about every minute from half an hour before, and twice that often in
-    the minutes in which it is expected.
+    and one with a reminder comes first there. A stream waited for is asked
+    about every minute from half an hour before, and twice that often in the
+    minutes in which it is expected.
     """
     if not checked_at:
         return True
@@ -134,7 +134,8 @@ class Reminders(QObject):
     leadChanged = Signal()
     # One rang, which opens the list.
     rang = Signal(str)
-    # The stream, a heading and the words, for a box over a video in mpv.
+    # The stream, a heading and the words, for a box over a video that fills
+    # the screen, in mpv or here.
     said = Signal(str, str, str)
     # Something to say on the card that was pressed: the key, the words, and
     # whether it is still going on.
@@ -167,9 +168,9 @@ class Reminders(QObject):
         # stream is already being watched or waited for. Given by the bridge.
         self.keep: Callable[[str], bool] = lambda _key: True
         self.watching: Callable[[str], bool] = lambda _key: False
-        # The stream mpv is waiting for, if any, with when it was asked about.
-        self._waited: tuple[str, str] | None = None
-        self._waited_checked: int | None = None
+        # The streams mpv and the window wait for, by key, one each at the
+        # most: the stream's own id, and when it was last asked about.
+        self._waited: dict[str, tuple[str, int | None]] = {}
         if notifier is not None:
             notifier.answered.connect(self._answered)
         self._timer = QTimer(self)
@@ -312,18 +313,17 @@ class Reminders(QObject):
             self._notifier.hide(key)
         self._db.drop_reminder(key)
 
-    # ---- the stream mpv waits for ------------------------------------------
+    # ---- the streams waited for --------------------------------------------
 
     def wait_for(self, key: str, ext_id: str) -> None:
         """Ask about this one as often as somebody sitting in front of it
         deserves, whether or not it has a reminder."""
-        self._waited = (key, ext_id)
-        self._waited_checked = None
+        self._waited[key] = (ext_id, None)
         self._look()
 
-    def stop_waiting(self) -> None:
-        self._waited = None
-        self._look()
+    def stop_waiting(self, key: str) -> None:
+        if self._waited.pop(key, None) is not None:
+            self._look()
 
     # ---- keeping time -------------------------------------------------------
 
@@ -450,11 +450,10 @@ class Reminders(QObject):
             if row["live_status"] == "is_upcoming" and worth_asking(
                     row["starts_at"], row["checked_at"], now, lead_s):
                 streams[row["video_key"]] = row["ext_id"]
-        if self._waited is not None:
-            key, ext_id = self._waited
+        for key, (ext_id, checked) in self._waited.items():
             found = self._db.video(key) or {}
             if found.get("live_status") == "is_upcoming" and worth_asking(
-                    int(found.get("scheduled_at") or now), self._waited_checked, now, lead_s,
+                    int(found.get("scheduled_at") or now), checked, now, lead_s,
                     waited_for=True):
                 streams[key] = ext_id
         if not streams:
@@ -481,8 +480,8 @@ class Reminders(QObject):
         failed is not made again every few seconds. The alarm then rings by
         the time last known, which is better than not at all."""
         now = int(self._clock())
-        if self._waited is not None and self._waited[0] == key:
-            self._waited_checked = now
+        if key in self._waited:
+            self._waited[key] = (self._waited[key][0], now)
         if self.isSet(key):
             self._db.note_reminder(key, checked_at=now)
         if key in self._asking:
@@ -505,9 +504,8 @@ class Reminders(QObject):
                                False)
 
     def _on_called_off(self, key: str) -> None:
-        if self._waited is not None and self._waited[0] == key:
-            # There is nothing more to ask about it.
-            self._waited = None
+        # There is nothing more to ask about it.
+        self._waited.pop(key, None)
         if key in self._asking:
             self._asking.discard(key)
             self.cardNote.emit(key, "It was called off", False)

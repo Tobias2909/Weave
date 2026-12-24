@@ -296,8 +296,35 @@ class Bells:
     def wait_for(self, key, ext_id):
         self.asked.append(key)
 
-    def stop_waiting(self):
-        self.asked.append(None)
+    def stop_waiting(self, key):
+        self.asked.append(("over", key))
+
+
+class Window:
+    """The window's player, as far as waiting goes."""
+
+    def __init__(self):
+        self.waitingKey, self.begun, self.did = "", [], []
+        self.track, self.hasQueue = {}, False
+
+    waiting = property(lambda self: bool(self.waitingKey))
+
+    def wait_for(self, item, starts_at):
+        self.waitingKey, self.track, self.hasQueue = item["key"], item, True
+        self.begun.append((item, starts_at))
+
+    def set_start(self, starts_at):
+        self.did.append(("start", starts_at))
+
+    def say(self, words):
+        self.did.append(words)
+
+    def go(self, live=True):
+        self.did.append(("go", live))
+
+    def stop(self):
+        self.waitingKey, self.track, self.hasQueue = "", {}, False
+        self.did.append("stop")
 
 
 class WaitingForItInMpv(unittest.TestCase):
@@ -390,7 +417,115 @@ class WaitingForItInMpv(unittest.TestCase):
             bridge = self.bridge(600)
             bridge._on_wait_over(self.KEY, why)
             self.assertEqual((bridge._reminders.added, bridge._reminders.asked),
-                             (added, [None]), why)
+                             (added, [("over", self.KEY)]), why)
+
+
+class WaitingForItInTheWindow(WaitingForItInMpv):
+    """The same press where videos play in the window, on the page they play
+    on. What does not depend on the place is asked again as it is."""
+
+    def bridge(self, starts_in, can_wait=True, here=True, adds=False):
+        bridge = super().bridge(starts_in, can_wait, here, adds)
+        bridge._video = Window()
+        bridge.views = []
+        bridge._set_view = lambda kind, _which: bridge.views.append(kind)
+        bridge.closeWatching = lambda: bridge.views.append("closed")
+        bridge._video_item = lambda key, _url, title, _login, live: {
+            "key": key, "title": title, "live": live}
+        return bridge
+
+    def test_half_an_hour_before_it_waits_and_asks_often(self):
+        for can_wait in (True, False):
+            # With no mpv to talk to as well: the window needs none.
+            bridge = self.bridge(29 * 60, can_wait=can_wait)
+            bridge.play(self.KEY)
+            (item, starts), = bridge._video.begun
+            self.assertEqual((item["key"], item["live"]), (self.KEY, False))
+            self.assertIn("hq720", item["wide"])
+            self.assertEqual(starts, bridge.known[self.KEY]["scheduled_at"])
+            self.assertEqual((bridge.views, bridge.opened, bridge._reminders.asked),
+                             (["watching"], [self.KEY], [self.KEY]))
+            self.assertEqual((bridge._waiting.begun, bridge._player.calls), ([], []))
+
+    def test_earlier_the_panel_opens_as_before(self):
+        for starts_in in (31 * 60, None):
+            bridge = self.bridge(starts_in)
+            bridge.play(self.KEY)
+            self.assertEqual((bridge._video.begun, bridge.opened), ([], [self.KEY]))
+
+    def test_the_menu_waits_at_any_time(self):
+        bridge = self.bridge(9 * 3600, here=False)
+        bridge.waitInWeave(self.KEY)
+        self.assertEqual(len(bridge._video.begun), 1)
+
+    def test_an_mpv_that_cannot_be_talked_to_opens_the_panel(self):
+        bridge = self.bridge(600, can_wait=False, here=False)
+        bridge.play(self.KEY)
+        self.assertEqual((bridge._video.begun, bridge.opened), ([], [self.KEY]))
+
+    def test_an_mpv_that_queues_gets_a_reminder_instead(self):
+        """Which is no business of the window's."""
+        bridge = self.bridge(600, adds=True)
+        bridge.play(self.KEY)
+        self.assertEqual((len(bridge._video.begun), bridge._reminders.added), (1, []))
+
+    def test_late_and_still_not_on_it_waits_as_well(self):
+        bridge = self.bridge(-120)
+        bridge._elsewhere_key = ""
+        bridge._pending_play = (self.KEY, "https://example/watch", "An announced stream", True)
+        bridge._on_stream_checked(self.KEY, False, True)
+        self.assertEqual(len(bridge._video.begun), 1)
+
+    def test_the_panel_shows_it_once_the_picture_is_up(self):
+        bridge = self.bridge(600)
+        bridge.play(self.KEY)
+        bridge.play(self.KEY)
+        # Pressed again it only brings the page back.
+        self.assertEqual((len(bridge._video.begun), bridge.views), (1, ["watching"] * 2))
+
+    def test_what_is_learned_reaches_mpv(self):
+        bridge = self.bridge(600)
+        bridge.play(self.KEY)
+
+        class Db:
+            row = {"live_status": "is_upcoming", "scheduled_at": 7}
+
+            def video(self, _key):
+                return self.row
+
+        bridge._db = Db()
+        bridge._look_after_the_wait()
+        for status in ("is_live", "was_live"):
+            Db.row = {"live_status": status}
+            bridge._look_after_the_wait()
+        # One over before anybody noticed is there to be watched as a video.
+        self.assertEqual(bridge._video.did, [("start", 7), ("go", True), ("go", False)])
+        bridge._on_called_off(self.KEY)
+        self.assertEqual(bridge._video.did[-1], "The stream was called off")
+        self.assertEqual(bridge._waiting.did, [])
+
+    def test_another_video_makes_it_a_reminder_and_closing_mpv_does_not(self):
+        for why, added in (("other", [self.KEY]), ("closed", []), ("on", [])):
+            bridge = self.bridge(600)
+            bridge._detail_key = ""
+            bridge._on_wait_here_over(self.KEY, why)
+            self.assertEqual((bridge._reminders.added, bridge._reminders.asked),
+                             (added, [("over", self.KEY)]), why)
+
+    def test_it_is_never_waited_for_in_both_places(self):
+        bridge = self.bridge(600)
+        bridge._waiting.key = self.KEY
+        bridge.play(self.KEY)
+        self.assertEqual(bridge._video.begun, [])
+        self.assertIn("already waiting", bridge.card_words[0])
+
+    def test_the_pages_button_hands_the_waiting_to_mpv(self):
+        bridge = self.bridge(600)
+        bridge.play(self.KEY)
+        bridge.watchInMpv()
+        self.assertEqual((bridge._video.did, bridge.views), (["stop"], ["watching", "closed"]))
+        self.assertEqual([one[0] for one in bridge._waiting.begun], [self.KEY])
+        self.assertEqual(bridge._player.calls, [])
 
 
 class AnAnnouncementWhoseTimeHasPassed(unittest.TestCase):
