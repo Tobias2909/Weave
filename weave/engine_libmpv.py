@@ -376,6 +376,10 @@ class LibmpvEngine(QObject):
             # than the other way round, because mpv times a playlist entry by
             # its own stream and the picture is the one that must not drift.
             url, options["audio-file"] = video, url
+        # Said with their length in front, since the binding joins them with
+        # commas and some of YouTube's addresses are full of those. MEASURED,
+        # mpv refused the whole file over one.
+        options = {name: f"%{len(value.encode())}%{value}" for name, value in options.items()}
         try:
             self._mpv.loadfile(url, mode, **options)
             # The call itself answers nothing, so the entry it just made is

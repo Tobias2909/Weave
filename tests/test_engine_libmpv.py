@@ -96,6 +96,28 @@ class NoPictureWithoutSomewhereToPutIt(unittest.TestCase):
         self.assertFalse(one.wants_video)
 
 
+class AddressesWithCommas(unittest.TestCase):
+    def test_what_goes_with_a_file_is_said_with_its_length(self) -> None:
+        # The binding puts these together with commas, and mpv took the ones in
+        # an address for the end of it.
+        said: list = []
+
+        class Loader:
+            playlist = ()
+
+            def loadfile(self, url, mode, **options) -> None:
+                said.append((url, mode, options))
+
+        one = engine()
+        one._mpv = Loader()
+        one._play("https://sound.example/mm/18,29", "replace", 40.0, "https://picture.example/a,b",
+                  "https://words.example/\u00e4")
+        self.assertEqual(said, [("https://picture.example/a,b", "replace", {
+            "start": "%6%40.000",
+            "audio-file": "%30%https://sound.example/mm/18,29",
+            "sub-file": "%24%https://words.example/\u00e4"})])
+
+
 class Talker:
     """Stands in for the player and keeps what it was told.
 
