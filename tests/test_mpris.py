@@ -10,8 +10,9 @@ import contextlib
 import io
 import os
 import unittest
+from unittest import mock
 
-from PySide6.QtCore import QCoreApplication, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
 from PySide6.QtDBus import QDBus, QDBusArgument, QDBusConnection, QDBusMessage, QDBusObjectPath
 
 from tests.test_audio import FakeEngine, FakeResolver, signed, track
@@ -217,6 +218,15 @@ class TheApplicationItself(_Base):
         adapter = mpris.MprisAdapter(self.player, self.bus, on_quit=lambda: asked.append(1))
         adapter._root.Quit()
         self.assertEqual(len(asked), 1)
+
+
+    def test_quitting_is_left_to_the_event_loop(self):
+        """Closed from here, the window waits for the thread painting a video,
+        and that one for the lock held here."""
+        with mock.patch.object(mpris.QMetaObject, "invokeMethod") as asked:
+            mpris.MprisAdapter(self.player, self.bus)._root.Quit()
+        asked.assert_called_once_with(QCoreApplication.instance(), "quit",
+                                      Qt.ConnectionType.QueuedConnection)
 
 
 class Announcing(_Base):

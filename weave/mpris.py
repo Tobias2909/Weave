@@ -22,7 +22,16 @@ from __future__ import annotations
 import re
 import sys
 
-from PySide6.QtCore import ClassInfo, Property, QCoreApplication, QMetaType, QObject, Slot
+from PySide6.QtCore import (
+    ClassInfo,
+    Property,
+    QCoreApplication,
+    QMetaObject,
+    QMetaType,
+    QObject,
+    Qt,
+    Slot,
+)
 from PySide6.QtDBus import (
     QDBusAbstractAdaptor,
     QDBusArgument,
@@ -339,7 +348,10 @@ class MprisAdapter(QObject):
             return
         app = QCoreApplication.instance()
         if app is not None:
-            app.quit()
+            # Left to the event loop. Called from here it would close the
+            # window with Python's lock held, and wait for a thread painting a
+            # video that is itself waiting for that lock.
+            QMetaObject.invokeMethod(app, "quit", Qt.ConnectionType.QueuedConnection)
 
     # ---- announcing ------------------------------------------------------
 
