@@ -31,11 +31,13 @@ SHOWN = 8
 # do for every key pressed, and the session they carry lasts far longer.
 COOKIES_KEPT_S = 600
 
-_signed_in: tuple[float, dict[str, str]] | None = None
+# Kept by the browser profile they were read from, so that choosing another one
+# is answered by its account at once.
+_signed_in: dict[str | None, tuple[float, dict[str, str]]] = {}
 # The music clients, kept for the same reason. The signed in one carries an
 # authorization stamped with the time it was made, so it is made again on the
 # same clock as the cookies.
-_music_signed_in: tuple[float, object] | None = None
+_music_signed_in: dict[str | None, tuple[float, object]] = {}
 _music_anonymous: object | None = None
 _lock = threading.Lock()
 
@@ -58,12 +60,12 @@ def parse(body: str) -> list[str]:
 def signed_in_headers(profile_path: str | None) -> dict[str, str]:
     """The cookies and the identity the account's own suggestions need, read
     once and kept for a while."""
-    global _signed_in
     from . import ytmusic
 
     with _lock:
-        if _signed_in is not None and time.monotonic() - _signed_in[0] < COOKIES_KEPT_S:
-            return dict(_signed_in[1])
+        kept = _signed_in.get(profile_path)
+        if kept is not None and time.monotonic() - kept[0] < COOKIES_KEPT_S:
+            return dict(kept[1])
     try:
         headers = {"Cookie": ytmusic.cookie_header(profile_path)}
     except ytmusic.MusicError as exc:
@@ -72,7 +74,7 @@ def signed_in_headers(profile_path: str | None) -> dict[str, str]:
     if identity:
         headers["X-Goog-PageId"] = identity
     with _lock:
-        _signed_in = (time.monotonic(), headers)
+        _signed_in[profile_path] = (time.monotonic(), headers)
     return dict(headers)
 
 
@@ -86,7 +88,7 @@ def youtube(fetcher: Fetcher, words: str, headers: dict[str, str] | None = None)
 
 
 def _music_client(profile_path: str | None, signed_in: bool):
-    global _music_signed_in, _music_anonymous
+    global _music_anonymous
     from ytmusicapi import YTMusic
 
     from . import ytmusic
@@ -96,12 +98,12 @@ def _music_client(profile_path: str | None, signed_in: bool):
             if _music_anonymous is None:
                 _music_anonymous = YTMusic()
             return _music_anonymous
-        if (_music_signed_in is not None
-                and time.monotonic() - _music_signed_in[0] < COOKIES_KEPT_S):
-            return _music_signed_in[1]
+        kept = _music_signed_in.get(profile_path)
+        if kept is not None and time.monotonic() - kept[0] < COOKIES_KEPT_S:
+            return kept[1]
     made = ytmusic.client(profile_path)
     with _lock:
-        _music_signed_in = (time.monotonic(), made)
+        _music_signed_in[profile_path] = (time.monotonic(), made)
     return made
 
 

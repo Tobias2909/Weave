@@ -1,8 +1,7 @@
 """Music played inside Weave rather than in a window of its own.
 
-Video goes to mpv because that is the whole point of the application. Audio
-goes to mpv too, but to a second one with no window that Weave starts, controls
-over its socket and closes with itself (`engine.py`). Nothing is downloaded:
+Played by mpv too, as a library in this process (`engine_libmpv.py`), which is
+what lets the song's picture be drawn in the page. Nothing is downloaded:
 yt-dlp resolves a stream address, which reaches the same Premium quality the
 rest of the setup gets, and mpv reads it. A live stream has no audio only form
 at all, so one of its muxed variants is played with no video output and the

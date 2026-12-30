@@ -16,6 +16,7 @@ shortened, because a shortened secret is still a secret.
 from __future__ import annotations
 
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -151,12 +152,7 @@ def _numbers(db: Database, cfg: Config) -> str:
         except Exception:
             return -1
 
-    files = pictures = 0
-    if paths.IMAGE_CACHE.exists():
-        for path in paths.IMAGE_CACHE.rglob("*"):
-            if path.is_file():
-                files += 1
-                pictures += path.stat().st_size
+    files, pictures = doctor.cached(paths.IMAGE_CACHE)
 
     held = db.conn.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()
@@ -186,6 +182,20 @@ def _numbers(db: Database, cfg: Config) -> str:
         f"player {cfg.player_command}, resolved to {_player_command(cfg)}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _anonymous(text: str) -> str:
+    """Without what names whoever sends it: the home directory, which is in
+    most paths and usually carries an account name, and the Twitch login the
+    checks report."""
+    home = Path.home()
+    # A home reached through a link is written either way, depending on who
+    # asked. The longer goes first, in case one is inside the other.
+    for written in sorted({str(home), str(home.resolve())}, key=len, reverse=True):
+        if len(written) > 1:
+            # Not where it is only the start of a longer name.
+            text = re.sub(re.escape(written) + r"(?![\w-])", "~", text)
+    return re.sub(r"(connected as )\w+", r"\1someone", text)
 
 
 def default_path() -> Path:
@@ -222,5 +232,5 @@ def write(db: Database, cfg: Config, target: Path | None = None,
     }
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
         for name, text in parts.items():
-            bundle.writestr(name, text)
+            bundle.writestr(name, _anonymous(text))
     return path

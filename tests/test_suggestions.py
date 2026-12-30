@@ -5,6 +5,7 @@ only the newest words are ever asked about and only their answer is shown.
 """
 
 import unittest
+from unittest import mock
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
@@ -127,6 +128,40 @@ class WhereTheyComeFrom(unittest.TestCase):
         self.assertTrue(self.bridge.suggestFromAccount)
         self.bridge.suggest("youtube", "lo")
         self.assertTrue(FakeSuggester.made[0].signed_in)
+
+
+class AnotherProfileIsAnotherAccount(unittest.TestCase):
+    """What was read from one browser profile is not an answer about another."""
+
+    def setUp(self):
+        from weave.sources import suggest, ytmusic
+
+        self.suggest = suggest
+        for kept in (suggest._signed_in, suggest._music_signed_in):
+            self.addCleanup(kept.clear)
+        self.asked = []
+
+        def cookie_header(profile):
+            self.asked.append(profile)
+            return f"SID={profile}"
+
+        for name, stand_in in (("cookie_header", cookie_header),
+                               ("page_id", lambda _profile: ""),
+                               ("client", lambda profile: f"client of {profile}")):
+            patched = mock.patch.object(ytmusic, name, stand_in)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def test_the_cookies_follow_the_profile(self):
+        self.assertEqual(self.suggest.signed_in_headers("one")["Cookie"], "SID=one")
+        self.assertEqual(self.suggest.signed_in_headers("two")["Cookie"], "SID=two")
+        self.assertEqual(self.suggest.signed_in_headers("one")["Cookie"], "SID=one")
+        self.assertEqual(self.asked, ["one", "two"])
+
+    def test_and_so_does_the_music_client(self):
+        with mock.patch.dict("sys.modules", {"ytmusicapi": mock.Mock()}):
+            self.assertEqual(self.suggest._music_client("one", True), "client of one")
+            self.assertEqual(self.suggest._music_client("two", True), "client of two")
 
 
 if __name__ == "__main__":

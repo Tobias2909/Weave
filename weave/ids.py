@@ -30,6 +30,9 @@ _YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
                   "www.youtube-nocookie.com"}
 _YOUTU_BE_HOSTS = {"youtu.be", "www.youtu.be"}
 _TWITCH_HOSTS = {"twitch.tv", "www.twitch.tv", "m.twitch.tv"}
+# First parts of a twitch.tv path that are the site's own pages, not channels.
+_TWITCH_PAGES = {"directory", "downloads", "drops", "inventory", "jobs", "moderator", "p",
+                 "popout", "search", "settings", "subscriptions", "team", "videos", "wallet"}
 
 
 def is_video_id(value: str) -> bool:
@@ -152,6 +155,8 @@ def twitch_login(text: str) -> str | None:
         return None
     segments = [s for s in parsed.path.split("/") if s]
     if not segments or not TWITCH_LOGIN.match(segments[0]):
+        return None
+    if segments[0].lower() in _TWITCH_PAGES:
         return None
     return segments[0].lower()
 

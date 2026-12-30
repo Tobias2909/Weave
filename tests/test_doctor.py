@@ -10,8 +10,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from weave import doctor
+from weave import doctor, imagecache
 from weave.config import Config
 from weave.db import Database, VideoRow
 
@@ -108,42 +109,73 @@ class ToolVersions(unittest.TestCase):
 
 
 class WhichMpv(unittest.TestCase):
-    """The report says which mpv is in front of it, and which shape of command
-    it is being asked in. The two behave differently on exactly one thing, and
-    a report that does not say which is in front of it cannot explain a
-    difference between two machines."""
-
-    def line(self, said):
+    def test_it_is_reported_as_it_says_itself_whatever_its_age(self):
+        # Nothing here shapes a command around the version, so an older one is
+        # not a thing to remark on.
+        said = "mpv 0.37.0 Copyright"
         report = doctor.Report()
-        doctor._mpv_age(said, report)
-        return [check for check in report.checks if check.name == "mpv"][0]
+        with mock.patch.object(doctor, "_version", return_value=said):
+            doctor._tools(report)
+        found = next(check for check in report.checks if check.name == "mpv")
+        self.assertEqual((found.state, found.detail), (doctor.OK, said))
 
-    def test_a_current_one_is_reported_as_it_says_itself(self):
-        found = self.line("mpv v0.41.0 Copyright")
-        self.assertEqual(found.state, doctor.OK)
-        self.assertIn("0.41.0", found.detail)
 
-    def test_an_older_one_says_which_shape_it_is_asked_in(self):
-        found = self.line("mpv 0.37.0 Copyright")
-        self.assertIn("older loadfile shape", found.detail)
+class TheBuiltInPlayer(unittest.TestCase):
+    """Without python-mpv or libmpv nothing plays in the window, and the mpv
+    program being there says nothing about either."""
 
-    def test_and_is_not_a_warning_since_nothing_is_worse_off(self):
-        # Weave asks each player the way it understands, so an older one
-        # resumes a track exactly as well. Warning about it would be crying
-        # wolf at somebody whose distribution chose the version for them.
-        self.assertEqual(self.line("mpv 0.37.0 Copyright").state, doctor.OK)
+    def line(self, without):
+        report = doctor.Report()
+        real = __import__
 
-    def test_one_that_will_not_say_is_taken_at_face_value(self):
-        self.assertEqual(self.line("some other player").state, doctor.OK)
+        def importing(name, *args, **kwargs):
+            if name == "mpv" and without is not None:
+                raise without
+            if name == "mpv":
+                return mock.Mock()
+            return real(name, *args, **kwargs)
 
-    def test_the_cut_is_the_one_the_engine_uses(self):
-        # Read from the engine rather than written down twice, or this line
-        # and the code that shapes the command could disagree about the same
-        # player.
-        from weave.engine import _INDEX_ARG_SINCE
+        with mock.patch("builtins.__import__", importing), \
+                mock.patch.object(doctor, "_version", return_value="1.0"):
+            doctor._tools(report)
+        return next(check for check in report.checks if check.name == "the built in player")
 
-        self.assertEqual(_INDEX_ARG_SINCE, (0, 38))
-        self.assertIn("0.38", self.line("mpv 0.37.0 Copyright").detail)
+    def test_both_there(self):
+        self.assertEqual(self.line(None).state, doctor.OK)
+
+    def test_the_module_is_missing(self):
+        found = self.line(ModuleNotFoundError("No module named 'mpv'", name="mpv"))
+        self.assertEqual(found.state, doctor.WARN)
+        self.assertIn("python-mpv", found.detail)
+        self.assertIn("weave[music]", found.fix)
+
+    def test_the_library_is_missing(self):
+        found = self.line(OSError("Cannot find libmpv in the usual places"))
+        self.assertEqual(found.state, doctor.WARN)
+        self.assertIn("libmpv", found.detail)
+        self.assertIn("mpv-libs", found.fix)
+
+
+class ThePictureCache(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="weave-test-")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        (self.folder / "ab").mkdir()
+        (self.folder / "ab" / "one.jpg").write_bytes(b"x" * 100)
+        (self.folder / imagecache.FAILURE_LOG).write_text(
+            "1700000000\t404\thttps://example.invalid/a.jpg\n")
+
+    def test_the_log_of_failures_is_not_a_picture(self):
+        self.assertEqual(doctor.cached(self.folder), (1, 100))
+
+    def test_and_what_it_holds_is_counted(self):
+        report = doctor.Report()
+        with mock.patch.object(doctor.paths, "IMAGE_CACHE", self.folder):
+            doctor._cache(report)
+        said = {check.name: check.detail for check in report.checks}
+        self.assertEqual(said["image cache"], "1 files, 0 MB")
+        self.assertEqual(said["pictures that failed"], "1 recorded")
 
 
 class WhichPlayer(unittest.TestCase):

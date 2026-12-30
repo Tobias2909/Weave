@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, backoff, browsers, cookies, paths
+from . import __version__, backoff, browsers, cookies, imagecache, paths
 from .budget import FEEDS
 from .config import Config
 from .db import Database
@@ -96,21 +96,41 @@ def _tools(report: Report) -> None:
         ("yt-dlp", ["yt-dlp", "--version"], True,
          "Everything past the plain feed goes through it"),
         ("mpv", ["mpv", "--version"], False,
-         "Videos are handed to it, and music plays through a second one with no window"),
+         "Videos are handed to it, and it sounds the alarm of a reminder"),
         ("streamlink", ["streamlink", "--version"], False, "Only Twitch playback needs it"),
     ):
         found = _version(command)
-        if found and name == "mpv":
-            _mpv_age(found, report)
-        elif found:
+        if found:
             report.add(name, OK, found[:60])
         elif needed:
             report.add(name, FAIL, "not installed", f"{why}. Install {command[0]}")
         else:
             report.add(name, WARN, "not installed", why)
+    _libmpv(report)
     _js_runtime(report)
     _solver(report)
     _music_library(report)
+
+
+def _libmpv(report: Report, lacking_is: str = WARN) -> None:
+    """Whether the player inside this process can exist at all. It is a Python
+    module over mpv's library, and neither comes with the program `mpv` checked
+    above on every system. Without one of them there is no music and no video
+    in the window, while everything else looks well. They are an extra all the
+    same, so without one the rest is not called broken."""
+    from . import engine_libmpv
+
+    lacking = engine_libmpv.missing()
+    if lacking == "module":
+        report.add("the built in player", lacking_is, "python-mpv is not installed",
+                   "Music and video in the window need it. Install python-mpv, or "
+                   "Weave with its music extra, weave[music]")
+    elif lacking:
+        report.add("the built in player", lacking_is, "libmpv could not be loaded",
+                   "Music and video in the window need it. It comes with mpv on most "
+                   "systems, and some package it on its own as libmpv or mpv-libs")
+    else:
+        report.add("the built in player", OK, "python-mpv and libmpv load")
 
 
 def _solver(report: Report) -> None:
@@ -191,30 +211,6 @@ def _music_library(report: Report) -> None:
                    "Update it")
     else:
         report.add("ytmusicapi", OK, said)
-
-
-def _mpv_age(said: str, report: Report) -> None:
-    """Which mpv this is, and which shape of command it is being asked in.
-
-    Where loadfile's options go moved in mpv 0.38, and handing a player the
-    wrong shape does not lose a start position, it makes the whole load fail,
-    so a resumed track would not play at all. Weave asks each player the way it
-    understands, so neither is worse off and this is not a warning.
-
-    It is said out loud because Debian and Ubuntu still package 0.37, the two
-    behave differently on the one thing, and a report that does not say which
-    is in front of it cannot explain a difference between two machines. Reading
-    it here rather than deciding it again keeps this line and the code that
-    shapes the command from ever disagreeing about the same player.
-    """
-    from .engine import _INDEX_ARG_SINCE, mpv_numbers
-
-    numbers = mpv_numbers(said)
-    if numbers is None or numbers >= _INDEX_ARG_SINCE:
-        report.add("mpv", OK, said[:60])
-        return
-    wanted = ".".join(str(part) for part in _INDEX_ARG_SINCE)
-    report.add("mpv", OK, f"{said[:44]}, before {wanted}, older loadfile shape")
 
 
 def _player(cfg: Config, report: Report) -> None:
@@ -326,12 +322,11 @@ def playback(cfg: Config, report: Report, url: str = PROBE_TRACK,
     """
     from PySide6.QtCore import QCoreApplication, QEventLoop, QTimer
 
-    from . import engine as music
+    from . import engine_libmpv
     from .audio import resolve_address
 
-    binary = shutil.which("mpv")
-    if binary is None:
-        report.add("mpv", FAIL, "not installed", "The music plays through a second mpv")
+    if not engine_libmpv.available():
+        _libmpv(report, FAIL)
         return
     try:
         address = resolve_address(cfg, url, live=False).address
@@ -344,16 +339,16 @@ def playback(cfg: Config, report: Report, url: str = PROBE_TRACK,
     report.add("the address", OK, f"{address.split('?')[0][:56]}")
 
     app = QCoreApplication.instance() or QCoreApplication([])
-    player = music.MusicEngine()
+    player = engine_libmpv.LibmpvEngine()
     trouble: list[str] = []
     player.gone.connect(trouble.append)
     player.ended.connect(lambda why: trouble.append(f"mpv ended the track, {why}")
                          if why and why != "eof" else None)
     if not player.ensure():
         report.add("the player", FAIL, trouble[0] if trouble else "mpv would not start",
-                   "The music player is a plain mpv with no window and no config")
+                   "The music player is libmpv with no window and no config")
         return
-    report.add("the player", OK, "started and answered on its socket")
+    report.add("the player", OK, "started")
 
     reached: list[float] = []
     player.positionChanged.connect(reached.append)
@@ -378,14 +373,18 @@ def playback(cfg: Config, report: Report, url: str = PROBE_TRACK,
     del app
 
     played = reached[-1] if reached else 0.0
+    # Taken before the player is shut down, which ends the track and would
+    # otherwise be read as the track failing.
+    failed = list(trouble)
     # Whatever mpv itself called an error, which is the only account of a
     # sound card that would not open.
-    said = getattr(player, "complaint", lambda: "")()
+    said = player.complaint()
+    said = f": {said}" if said else ""
     player.quit()
     if played > 0.5:
         report.add("playing", OK, f"{played:.1f} s of sound came out of mpv")
-    elif trouble:
-        report.add("playing", FAIL, f"{trouble[-1]}{said}",
+    elif failed:
+        report.add("playing", FAIL, f"{failed[-1]}{said}",
                    "mpv took the address and could not play it. A machine with no "
                    "working sound output fails exactly here")
     else:
@@ -533,23 +532,28 @@ def _rest(db: Database, report: Report) -> None:
                "It refused too much of a round. Refreshing by hand goes anyway")
 
 
+def cached(directory: Path) -> tuple[int, int]:
+    """How many pictures are kept on disk, and their bytes. The log of the ones
+    that failed lives among them and is not one."""
+    files = (sum(1 for path in directory.rglob("*")
+                 if path.is_file() and path != directory / imagecache.FAILURE_LOG)
+             if directory.exists() else 0)
+    return files, imagecache.size_bytes(directory)
+
+
 def _cache(report: Report) -> None:
     if not paths.IMAGE_CACHE.exists():
         report.add("image cache", OK, "empty")
         return
-    files = list(paths.IMAGE_CACHE.rglob("*"))
-    pictures = [f for f in files if f.is_file() and f.suffix != ".log"]
-    size = sum(f.stat().st_size for f in pictures) / 1_048_576
-    report.add("image cache", OK, f"{len(pictures)} files, {size:.0f} MB")
-    problems = paths.IMAGE_CACHE / "failures.log"
+    files, size = cached(paths.IMAGE_CACHE)
+    report.add("image cache", OK, f"{files} files, {size / 1_048_576:.0f} MB")
     try:
-        lines = (problems.read_text(errors="replace").strip().splitlines()
-                 if problems.exists() and problems.stat().st_size else [])
-    except OSError as exc:
+        failed = imagecache.failures(paths.IMAGE_CACHE)
+    except ValueError as exc:
         report.add("pictures that failed", WARN, f"the log could not be read, {exc}")
         return
-    if lines:
-        report.add("pictures that failed", WARN, f"{len(lines)} recorded",
+    if failed:
+        report.add("pictures that failed", WARN, f"{len(failed)} recorded",
                    "Run weave cache --problems to see them")
 
 

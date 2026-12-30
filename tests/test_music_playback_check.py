@@ -30,7 +30,7 @@ class Hook:
 
 
 class FakePlayer:
-    def __init__(self, starts=True, position=None, trouble=""):
+    def __init__(self, starts=True, position=None, trouble="", complaint=""):
         self.gone = Hook()
         self.ended = Hook()
         self.positionChanged = Hook()
@@ -39,6 +39,10 @@ class FakePlayer:
         self._starts = starts
         self._position = position
         self._trouble = trouble
+        self._complaint = complaint
+
+    def complaint(self):
+        return self._complaint
 
     def ensure(self):
         if not self._starts:
@@ -57,25 +61,27 @@ class FakePlayer:
 
     def quit(self):
         self.quit_called = True
+        # Shutting down ends what is playing, which the player says.
+        self.ended.fire("quit")
 
 
 class TheChain(unittest.TestCase):
     def setUp(self):
         self.cfg = Config(raw={})
-        from weave import audio, engine
+        from weave import audio, engine_libmpv
 
-        self.addCleanup(setattr, doctor.shutil, "which", doctor.shutil.which)
         self.addCleanup(setattr, audio, "resolve_address", audio.resolve_address)
-        self.addCleanup(setattr, engine, "MusicEngine", engine.MusicEngine)
-        self.audio, self.engine = audio, engine
-        doctor.shutil.which = lambda _name: "/usr/bin/mpv"
+        self.addCleanup(setattr, engine_libmpv, "LibmpvEngine", engine_libmpv.LibmpvEngine)
+        self.addCleanup(setattr, engine_libmpv, "missing", engine_libmpv.missing)
+        self.audio, self.engine = audio, engine_libmpv
+        engine_libmpv.missing = lambda: ""
         self.address("https://rr1.googlevideo.com/videoplayback?expire=1")
 
     def address(self, said):
         self.audio.resolve_address = lambda *_a, **_k: self.audio.Resolved(said, ())
 
     def use(self, player):
-        self.engine.MusicEngine = lambda *a, **k: player
+        self.engine.LibmpvEngine = lambda *a, **k: player
         return player
 
     def run_check(self, seconds=1.0):
@@ -92,12 +98,12 @@ class TheChain(unittest.TestCase):
         self.assertIn("1.4 s", found["playing"].detail)
         self.assertTrue(player.quit_called)
 
-    def test_no_mpv_stops_before_anything_is_asked_of_the_network(self):
-        doctor.shutil.which = lambda _name: None
+    def test_no_player_stops_before_anything_is_asked_of_the_network(self):
+        self.engine.missing = lambda: "library"
         asked = []
         self.audio.resolve_address = lambda *a, **k: asked.append(1)
         found = self.run_check()
-        self.assertEqual(found["mpv"].state, doctor.FAIL)
+        self.assertEqual(found["the built in player"].state, doctor.FAIL)
         self.assertEqual(asked, [])
         self.assertNotIn("the address", found)
 
@@ -125,6 +131,17 @@ class TheChain(unittest.TestCase):
         found = self.run_check()
         self.assertEqual(found["playing"].state, doctor.FAIL)
         self.assertIn("ended the track", found["playing"].detail)
+
+    def test_what_the_player_called_an_error_is_quoted(self):
+        self.use(FakePlayer(position=None, trouble="broken", complaint="ao: no device"))
+        found = self.run_check()
+        self.assertTrue(found["playing"].detail.endswith(", error: ao: no device"),
+                        found["playing"].detail)
+
+    def test_being_shut_down_is_not_the_track_failing(self):
+        self.use(FakePlayer(position=None))
+        found = self.run_check(seconds=0.3)
+        self.assertIn("nothing played", found["playing"].detail)
 
     def test_silence_with_no_complaint_is_still_a_failure(self):
         self.use(FakePlayer(position=None))

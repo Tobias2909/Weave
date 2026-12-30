@@ -28,7 +28,7 @@ from pathlib import Path
 from PySide6.QtCore import (Q_ARG, SLOT, QMetaObject, QObject, QProcess, Qt, Signal, Slot)
 from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
 
-from . import trace
+from . import paths, trace
 
 SERVICE = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
@@ -153,10 +153,12 @@ class Notifier(QObject):
 
     def shutdown(self) -> None:
         """Take down what is still up: its button has nobody left to answer."""
-        for name in list(self._numbers):
-            self.hide(name)
+        # Waited for first: one whose number has not come back yet cannot be
+        # taken down until it has.
         for process in list(self._running):
             process.waitForFinished(500)
+        for name in list(self._numbers):
+            self.hide(name)
 
 
 # ---- the sound --------------------------------------------------------------
@@ -181,9 +183,8 @@ def alarm_file(data_dirs: list[Path] | None = None,
     if config_home is None:
         config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     if data_dirs is None:
-        mine = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
         shared = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-        data_dirs = [Path(one) for one in (mine, *shared.split(":")) if one]
+        data_dirs = [paths.data_home(), *(Path(one) for one in shared.split(":") if one)]
     for theme in dict.fromkeys((_chosen_theme(config_home), "ocean", "freedesktop", "*")):
         if not theme or "/" in theme:
             continue

@@ -2,13 +2,10 @@
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication
-
 from weave import notify
-
-_app = QCoreApplication.instance() or QCoreApplication([])
 
 
 class TheCall(unittest.TestCase):
@@ -35,6 +32,45 @@ class TheCall(unittest.TestCase):
     def test_the_number_is_read_out_of_the_answer(self):
         self.assertEqual(notify.number_in("(uint32 41,)\n"), 41)
         self.assertEqual(notify.number_in("Error: nobody there"), 0)
+
+
+class Asked:
+    """The gdbus process, which answers only once it is waited for."""
+
+    def __init__(self, _parent):
+        self.finished = self
+        self._then = None
+
+    def connect(self, then):
+        self._then = then
+
+    def start(self, *_call):
+        pass
+
+    def waitForFinished(self, _ms):
+        self._then()
+
+    def readAllStandardOutput(self):
+        return b"(uint32 7,)"
+
+    def deleteLater(self):
+        pass
+
+
+class OnTheWayOut(unittest.TestCase):
+    def test_one_whose_number_has_not_come_back_is_still_taken_down(self):
+        closed = []
+        with mock.patch.object(notify.Notifier, "_listen", return_value=True), \
+                mock.patch.object(notify, "QProcess", Asked), \
+                mock.patch.object(notify, "QDBusInterface"), \
+                mock.patch.object(notify, "Q_ARG", side_effect=lambda _kind, value: value), \
+                mock.patch.object(notify.QMetaObject, "invokeMethod",
+                                  side_effect=lambda *args: closed.append(args[-1])):
+            one = notify.Notifier()
+            one._able = True
+            one.show("alarm", "Title", "Body")
+            one.shutdown()
+        self.assertEqual(closed, [7])
 
 
 class TheSound(unittest.TestCase):

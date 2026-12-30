@@ -1,15 +1,19 @@
-"""The music player as a library rather than as another process.
+"""The player, as a library inside this process.
 
-Weave has played music through a second mpv started as a subprocess and driven
-over its IPC socket. That is still the right shape for sound alone, and it is
-what shipped, but a picture cannot come out of it: video frames live inside the
-player's own process and there is no way to lift them into this window. Wayland
-has no protocol for embedding a foreign window either, so the only route to a
-picture in the page is libmpv rendering into the same scene Qt draws.
+Video frames live inside the player's own process and there is no way to lift
+them out into this window. Wayland has no protocol for embedding a foreign
+window either, so the only route to a picture in the page is libmpv rendering
+into the same scene Qt draws. The music is played by it too.
 
-So this is the same player, in this process, behind the same interface the
-subprocess one has. Anything already written against `MusicEngine` works against
-this without knowing which it is holding.
+What to play, in which order, and what the window shows is `audio.py`'s and
+`video.py`'s business. Playing a stream well is mpv's: it reads ahead,
+reconnects, and with the next entry already in its playlist opens that entry
+while the current one still plays, so there is no gap between them.
+
+Which entry an event is about is read off the entry's id and never guessed from
+a playlist position, which a command in flight might have moved. That is what
+tells a track prefetched as "next" apart from a stale event about one that was
+just replaced.
 
 Two things measured before any of it was written, because the design turned on
 them:
@@ -36,18 +40,18 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import trace
 
-# The same two roles the subprocess engine uses. Every entry handed to mpv is
-# one of them, and an event about an entry that has since been replaced has no
-# role and is dropped.
+# The two roles an entry in mpv's playlist can have. Weave keeps its own queue
+# and hands mpv only what is playing and what comes next, so every entry is one
+# of them, and an event about an entry that has since been replaced has no role
+# and is dropped.
 CURRENT, NEXT = "current", "next"
 
-# What the player is started with. Deliberately close to the subprocess
-# command, since the two have to behave identically for everything but the
-# picture.
+# What the player is started with. None of the mpv configuration on this
+# machine is loaded, since its shaders, overlays and socket would all be wrong
+# here.
 #
-# `vo=libmpv` is the one real difference: it renders on demand into whatever
-# asks it to, rather than opening a window of its own. With nothing asking,
-# nothing is drawn.
+# `vo=libmpv` renders on demand into whatever asks it to, rather than opening a
+# window of its own. With nothing asking, nothing is drawn.
 OPTIONS = {
     "config": False,
     "load_scripts": False,
@@ -98,23 +102,25 @@ SURFACE_WAIT_MS = 2000
 PLAYLIST_TIDY_LIMIT = 16
 
 
-class LibmpvMissing(RuntimeError):
-    """python-mpv or libmpv itself is not here."""
+def missing() -> str:
+    """What keeps there from being a player here: "module" for python-mpv,
+    "library" for libmpv itself, or nothing."""
+    try:
+        import mpv                                                  # noqa: F401
+    except ImportError:
+        return "module"
+    except OSError:
+        # The binding is there and found no libmpv to load.
+        return "library"
+    return ""
 
 
 def available() -> bool:
-    try:
-        import mpv                                                  # noqa: F401
-    except (ImportError, OSError):
-        # OSError is libmpv itself being absent, which is a different fault
-        # from the binding being absent and reads the same to a caller.
-        return False
-    return True
+    return not missing()
 
 
 class LibmpvEngine(QObject):
-    """One mpv, in this process, holding [current, next] exactly as the other
-    one does."""
+    """One mpv, in this process, holding [current, next]."""
 
     positionChanged = Signal(float)      # seconds into the current track
     durationChanged = Signal(float)      # seconds, 0 while unknown or live
@@ -324,12 +330,8 @@ class LibmpvEngine(QObject):
             self.videoChanged.emit(False)
 
     def complaint(self, lines: int = 2) -> str:
-        """What the player said about the last thing that would not play.
-
-        The subprocess engine has to lift these out of a log file, because an
-        mpv with no terminal throws its own words away. In here they arrive as
-        they happen and are simply kept.
-        """
+        """What the player said about the last thing that would not play: the
+        lines it logged as errors, kept as they arrive."""
         return "; ".join(self._complaints[-lines:])
 
     def _on_log(self, level: str, prefix: str, text: str) -> None:
@@ -606,15 +608,6 @@ class LibmpvEngine(QObject):
             # Asked between files, or of a file that has none yet.
             return []
         return [(start, end) for start, end in spans if end > start]
-
-    def position(self) -> float:
-        """Where the player is, asked rather than waited for."""
-        if self._mpv is None:
-            return 0.0
-        try:
-            return float(self._mpv.time_pos or 0.0)
-        except Exception:
-            return 0.0
 
     # ---- the picture ------------------------------------------------------
 
@@ -1093,8 +1086,8 @@ def _entry_id(event) -> int:
 
 
 # Why a file ended, in mpv's own words, by the number the binding hands over.
-# The player above this is written against the words, the ones the
-# subprocess engine is told over its socket. Handed the number, MEASURED with
+# The player above this is written against the words. Handed the number,
+# MEASURED with
 # a file that would not open, an error arrived as "4", and the recovery that
 # answers one never ran: a song whose address stopped being accepted simply
 # went quiet.

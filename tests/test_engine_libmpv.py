@@ -645,7 +645,7 @@ class WhetherItIsThere(unittest.TestCase):
 # A sound with no file behind it, so these need nothing but the player itself.
 class WhyAFileEnded(unittest.TestCase):
     """The binding hands over a number and the player above reads words,
-    the ones the subprocess engine is told over its socket."""
+    mpv's own."""
 
     @staticmethod
     def reason(event) -> str:

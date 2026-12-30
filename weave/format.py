@@ -108,11 +108,13 @@ def count_text(value: int | None) -> str:
         return ""
     if value < 1000:
         return str(value)
-    if value < 1_000_000:
-        return f"{value / 1000:.1f}K".replace(".0K", "K")
-    if value < 1_000_000_000:
-        return f"{value / 1_000_000:.1f}M".replace(".0M", "M")
-    return f"{value / 1_000_000_000:.1f}B".replace(".0B", "B")
+    for size, letter in ((1000, "K"), (1_000_000, "M")):
+        said = f"{value / size:.1f}"
+        # Judged by what would be written: 999999 rounds up to a thousand
+        # thousands, which is said as the next unit.
+        if float(said) < 1000:
+            return said.removesuffix(".0") + letter
+    return f"{value / 1_000_000_000:.1f}".removesuffix(".0") + "B"
 
 
 def every_text(seconds: int | None) -> str:

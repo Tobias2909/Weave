@@ -19,7 +19,7 @@ from tests.test_audio import FakeEngine, FakeResolver, signed, track
 from weave import desktop, mpris
 from weave.audio import AudioPlayer
 from weave.config import Config
-from weave.engine import NEXT
+from weave.engine_libmpv import NEXT
 
 _app = QCoreApplication.instance() or QCoreApplication([])
 

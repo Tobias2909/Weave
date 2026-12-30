@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from weave import config, report
+from weave import config, doctor, report, tokens
 from weave.db import Database, VideoRow
 
 CHANNEL = "yt:UCaaaaaaaaaaaaaaaaaaaaaa"
@@ -59,6 +59,31 @@ class TheBundle(unittest.TestCase):
         whole = "\n".join(self.written().values())
         self.assertNotIn("abcdefghijklmnop", whole)
         self.assertIn("<left out>", whole)
+
+    def test_it_names_neither_the_home_nor_the_twitch_login(self):
+        home = self.root / "home" / "someaccount"
+        home.mkdir(parents=True)
+        (self.root / "config.toml").write_text(
+            f'[player]\ncommand = "{home}/bin/play"\n')
+        self.cfg = config.load(self.root / "config.toml")
+        stored = mock.Mock(access_token="x", refresh_token="y")
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                mock.patch.object(tokens, "load", return_value=stored), \
+                mock.patch("weave.sources.twitch.validate",
+                           return_value={"login": "invented_login"}), \
+                mock.patch.object(doctor, "_endpoints"):
+            path = report.write(self.db, self.cfg, self.root / "r.zip", network=True,
+                                problems=[f"could not read {home}/notes", f"and {home}-kept/x"])
+        with zipfile.ZipFile(path) as bundle:
+            parts = {name: bundle.read(name).decode() for name in bundle.namelist()}
+        whole = "\n".join(parts.values())
+        self.assertNotIn("invented_login", whole)
+        self.assertIn("connected as someone", parts["checks.txt"])
+        self.assertNotIn(f"{home}/", whole)
+        self.assertIn("~/bin/play", parts["settings.txt"])
+        self.assertIn("could not read ~/notes", parts["problems.txt"])
+        # A longer name that only starts the same way is another folder.
+        self.assertIn(f"{home}-kept/x", parts["problems.txt"])
 
     def test_the_settings_that_are_not_secret_are_there(self):
         (self.root / "config.toml").write_text('[poll]\nchannels_per_tick = 3\n')

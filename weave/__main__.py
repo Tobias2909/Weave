@@ -307,12 +307,7 @@ def _cmd_music_play(args) -> int:
     cfg = config.load()
     report = doctor.Report()
     doctor.playback(cfg, report, args.url or doctor.PROBE_TRACK, args.seconds)
-    code = _print_report(report)
-    if code:
-        from .engine import LOG_FILE
-
-        print(f"\nmpv's own account of the run is in {LOG_FILE}")
-    return code
+    return _print_report(report)
 
 
 def _print_report(report) -> int:
@@ -580,8 +575,9 @@ def _cmd_cache(args) -> int:
             print(f"  {seen}  {reason:<18} x{count:<4} {url[:64]}")
         return 0
 
-    total = imagecache.size_bytes(directory)
-    files = sum(1 for path in directory.rglob("*") if path.is_file()) if directory.exists() else 0
+    from . import doctor
+
+    files, total = doctor.cached(directory)
     print(f"image cache at {directory}")
     print(f"  {files} files, {total / 1024 / 1024:.1f} MB of a "
           f"{imagecache.ceiling_label(ceiling_mb)} ceiling")

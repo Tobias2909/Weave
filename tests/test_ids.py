@@ -60,6 +60,14 @@ class TwitchLogin(unittest.TestCase):
     def test_missing_scheme_and_mixed_case(self):
         self.assertEqual(ids.twitch_login("twitch.tv/ExampleChannel"), "examplechannel")
 
+    def test_the_sites_own_pages_are_not_channels(self):
+        for page in ("videos/123", "directory", "Settings/profile", "subscriptions",
+                     "downloads", "p/about", "jobs", "search?term=x", "popout/x/chat"):
+            self.assertIsNone(ids.twitch_login(f"https://www.twitch.tv/{page}"), page)
+            self.assertIsNone(ids.parse_channel_ref(f"twitch.tv/{page}"), page)
+        # A channel whose name only begins like one of them is a channel.
+        self.assertEqual(ids.twitch_login("twitch.tv/videosmith"), "videosmith")
+
     def test_bare_login(self):
         self.assertEqual(ids.twitch_login("examplechannel"), "examplechannel")
 

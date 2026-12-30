@@ -121,6 +121,11 @@ class CountText(unittest.TestCase):
         self.assertEqual(fmt.count_text(1500), "1.5K")
         self.assertEqual(fmt.count_text(39858), "39.9K")
 
+    def test_what_rounds_to_a_thousand_is_the_next_unit(self):
+        self.assertEqual(fmt.count_text(999_949), "999.9K")
+        self.assertEqual(fmt.count_text(999_999), "1M")
+        self.assertEqual(fmt.count_text(999_999_999), "1B")
+
     def test_millions_and_billions(self):
         self.assertEqual(fmt.count_text(2_500_887), "2.5M")
         self.assertEqual(fmt.count_text(1_811_113_398), "1.8B")

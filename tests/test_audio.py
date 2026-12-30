@@ -2,7 +2,7 @@
 
 The engine underneath is a stand in that records what it was told and lets a
 test say what mpv reported back. What mpv really does is pinned down in
-`test_engine.py` against the real thing.
+`test_engine_libmpv.py` against the real thing.
 """
 
 import time
@@ -27,7 +27,7 @@ from weave.audio import (
     address_expiry,
 )
 from weave.config import Config
-from weave.engine import NEXT
+from weave.engine_libmpv import NEXT
 from weave.process import Cancelled
 
 _app = QCoreApplication.instance() or QCoreApplication([])
