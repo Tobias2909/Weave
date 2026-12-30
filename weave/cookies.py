@@ -175,7 +175,9 @@ TWITCH_KEPT_S = 600
 _twitch: tuple[float, str, str] | None = None
 
 
-class _Quiet:
+class Quiet:
+    """Stands for yt-dlp's logger where a cookie jar is read: says nothing."""
+
     def debug(self, *args, **kwargs) -> None:
         pass
 
@@ -204,7 +206,7 @@ def twitch_token(cfg: Config) -> str:
         from yt_dlp.cookies import extract_cookies_from_browser
 
         family = source.spec.split(":", 1)[0] or DEFAULT_FAMILY
-        jar = extract_cookies_from_browser(family, where or None, _Quiet())
+        jar = extract_cookies_from_browser(family, where or None, Quiet())
         found = next((cookie.value for cookie in jar
                       if cookie.name == "auth-token" and "twitch.tv" in (cookie.domain or "")
                       and cookie.value), "")

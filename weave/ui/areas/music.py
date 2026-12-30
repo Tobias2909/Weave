@@ -613,16 +613,18 @@ class MusicArea(Signals):
         if channel:
             self.openChannel(channel["key"])
             return
-        if self._at_it(self._artist_open):
+        if self._asking("_artist_open", artist_id):
             return
         self._set_status("Looking for the channel")
-        self._artist_open = ArtistMusic(self._cfg, "", artist_id, [], artist_id,
-                                        parent=self, identify_only=True)
-        self._artist_open.identified.connect(self._on_artist_identified)
-        self._artist_open.failed.connect(
-            lambda message, asked=artist_id: self._on_artist_open_failed(message, asked))
+        worker = ArtistMusic(self._cfg, "", artist_id, [], artist_id,
+                             parent=self, identify_only=True)
+        worker.identified.connect(
+            self._while("_artist_open", worker, self._on_artist_identified))
+        worker.failed.connect(self._while(
+            "_artist_open", worker,
+            lambda message: self._on_artist_open_failed(message, artist_id)))
         self._start_channel_looking()
-        if not self._launch(self._artist_open):
+        if not self._instead("_artist_open", worker, artist_id):
             self._stop_channel_looking()
 
     def _on_artist_identified(self, artist_id: str, channel_id: str, name: str) -> None:

@@ -104,13 +104,6 @@ class Track:
         return f"yt:{self.video_id}"
 
 
-class _Quiet:
-    def debug(self, *args, **kwargs) -> None:
-        pass
-
-    info = warning = error = debug
-
-
 def cookie_header(profile_path: str | None) -> str:
     """The few cookies the music requests need, out of the browser jar.
 
@@ -122,9 +115,11 @@ def cookie_header(profile_path: str | None) -> str:
     """
     from yt_dlp.cookies import extract_cookies_from_browser
 
+    from ..cookies import Quiet
+
     where = os.path.expanduser(profile_path) if profile_path else None
     try:
-        jar = extract_cookies_from_browser("firefox", where, _Quiet())
+        jar = extract_cookies_from_browser("firefox", where, Quiet())
     except (OSError, ValueError) as exc:
         raise MusicError(f"the browser profile could not be read, {exc}") from exc
     pairs = {c.name: c.value for c in jar

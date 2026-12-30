@@ -125,9 +125,6 @@ class KeepAwake(QObject):
             trace.mark("awake_let_go")
         self._held = ""
 
-    def shutdown(self) -> None:
-        self._let_go()
-
 
 def install(video_player, parent: QObject | None = None) -> KeepAwake | None:
     """Keep the screen on while the window's video plays, where there is a

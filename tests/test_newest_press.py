@@ -243,6 +243,22 @@ class Reading(Base):
         self.assertFalse(self.bridge._channel_music_busy)
         self.assertEqual(self.bridge._channel_music, [{"key": "yt:s"}])
 
+    def test_a_second_artist_is_looked_up_instead_of_the_first(self):
+        """The second name pressed did nothing until the first had answered,
+        and then the window went to the first."""
+        opened = []
+        self.bridge.openChannel = opened.append
+        for name in "abb":
+            self.bridge.openArtistChannel("UC" + name * 22)
+        one, two = self.asked()
+        self.assertTrue(one.cancelled)
+        one.identified.emit("UC" + "a" * 22, "UC" + "a" * 22, "a")
+        self.assertEqual(opened, [])
+        self.assertTrue(self.bridge._channel_looking, "the second is still looked up")
+        two.identified.emit("UC" + "b" * 22, "UC" + "b" * 22, "b")
+        self.assertEqual(opened, ["yt:UC" + "b" * 22])
+        self.assertFalse(self.bridge._channel_looking)
+
     def test_a_second_link_is_followed_instead_of_the_first(self):
         opened = []
         self.bridge.openChannelPlaylist = lambda playlist, title: opened.append(playlist)

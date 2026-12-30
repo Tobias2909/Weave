@@ -106,8 +106,3 @@ class KeepingTheScreenOn(unittest.TestCase):
         video.set(playing=True, showing=True)
         self.assertFalse(keeper.holding)
 
-    def test_shutting_down_lets_go(self):
-        self.video.set(playing=True, showing=True)
-        self.bus.answer("hold-1")
-        self.keeper.shutdown()
-        self.assertEqual(self.bus.closed, ["hold-1"])
