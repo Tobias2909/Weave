@@ -19,8 +19,11 @@ Popup {
     readonly property int rowHeight: kept ? 34 : 30
 
     anchors.centerIn: parent
-    width: Math.min(560, (parent ? parent.width : 640) - 80)
-    height: Math.min(520, (parent ? parent.height : 600) - 80)
+    // Measured against the whole window. What it is centred in ends below the
+    // top bar, and a low window has no height to give away.
+    readonly property Item room: Overlay.overlay
+    width: Math.min(560, (room ? room.width : 640) - 80)
+    height: Math.min(520, (room ? room.height : 600) - 80)
     padding: 16
     modal: true
     focus: true
