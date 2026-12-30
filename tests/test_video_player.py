@@ -347,6 +347,55 @@ class TheQueue(_Base):
         self.assertEqual(self.playing(), "yt:c")
         self.assertEqual(self.player.queueIndex, 2)
 
+    def test_a_row_dropped_on_another_takes_its_place(self):
+        """Dragging a row down landed it one short of where it was let go,
+        and by a single row it did not move at all."""
+        self.player.play_list([video("a"), video("b"), video("c"), video("d")])
+        self.player.moveInQueue(0, 1)
+        self.assertEqual(self.keys(), ["yt:b", "yt:a", "yt:c", "yt:d"])
+        self.player.moveInQueue(0, 3)
+        self.assertEqual(self.keys(), ["yt:a", "yt:c", "yt:d", "yt:b"])
+        self.assertEqual(self.playing(), "yt:a")
+        self.player.moveInQueue(0, 4)
+        self.assertEqual(self.keys(), ["yt:a", "yt:c", "yt:d", "yt:b"])
+
+    def test_the_one_playing_taken_out_keeps_where_it_was(self):
+        self.player.play_list([video("a"), video("b")])
+        self.engine.durationChanged.emit(1000.0)
+        self.engine.positionChanged.emit(300.0)
+        self.player.removeFromQueue(0)
+        self.assertEqual(self.playing(), "yt:b")
+        self.assertEqual(self.db.video_position("yt:a")[0], 300.0)
+
+    def test_the_length_of_the_queue_is_said_with_it(self):
+        said = []
+        self.player.queueChanged.connect(lambda: said.append(self.player.queueLength))
+        self.player.play_now(video("a"))
+        self.player.add_item(video("b"))
+        self.assertEqual(said[-1], 2)
+
+    def test_the_place_is_said_ten_times_a_second_at_most(self):
+        """mpv reports every frame, and each report had the whole bar worked
+        out again."""
+        self.player.play_now(video("a"))
+        self.engine.durationChanged.emit(1000.0)
+        said = []
+        self.player.progressChanged.connect(lambda: said.append(self.player.seconds))
+        for frame in range(120):
+            self.engine.positionChanged.emit(10.0 + frame / 60)
+        self.assertLessEqual(len(said), 21)
+        self.assertAlmostEqual(self.player.seconds, 10.0 + 119 / 60)
+
+    def test_the_chapters_are_not_said_again_as_it_plays(self):
+        self.player.play_now(video("a"))
+        self.player._chapters["yt:a"] = ({"title": "One", "start": 0.0, "end": 9.0},)
+        said = []
+        self.player.chaptersChanged.connect(lambda: said.append(len(self.player.chapters)))
+        self.engine.durationChanged.emit(100.0)
+        self.assertEqual(said, [1])
+        self.engine.positionChanged.emit(5.0)
+        self.assertEqual(said, [1])
+
     def test_clear_keeps_only_the_one_playing(self):
         self.player.play_list([video("a"), video("b"), video("c")])
         self.player.next()
@@ -576,8 +625,9 @@ class WhatRidesAlong(unittest.TestCase):
         self.assertNotIn("chat_replay", parse_extras(RESOLVED))
 
     def test_the_tagged_lines_are_not_taken_for_chapters_or_facts(self):
-        from weave.audio import parse_chapters, parse_facts
-        self.assertEqual(parse_chapters(RESOLVED), ())
+        from weave import chapters
+        from weave.audio import parse_facts
+        self.assertEqual(chapters.parse(RESOLVED), ())
         self.assertEqual(parse_facts(RESOLVED), {})
 
 

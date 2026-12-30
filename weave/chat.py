@@ -42,7 +42,7 @@ from PySide6.QtGui import QImageReader
 from . import net, paths, trace
 from .budget import CHAT, CHAT_REPLAY, EMOTES, Budget
 from .config import Config
-from .poller import Worker
+from .worker import Worker
 from .sources import twitchchat, youtubechat
 from .sources.watchnext import client_version
 

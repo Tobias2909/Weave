@@ -16,6 +16,8 @@ from test_audio import FakeEngine, FakeResolver  # noqa: E402
 from PySide6.QtCore import QEvent
 
 from weave.audio import (
+    NEXT_PICTURE,
+    PICTURE,
     STAGE_LOOKING,
     STAGE_OPENING,
     STAGE_SHOWING,
@@ -72,9 +74,9 @@ class WhenNobodyIsLooking(unittest.TestCase):
     def test_nothing_is_asked_for(self) -> None:
         one = player()
         one.play_items([song()])
-        one._video_resolver = None
+        one._lookups.cancel(PICTURE)
         self.assertFalse(one.videoWanted)
-        self.assertIsNone(one._video_resolver, "a picture was fetched for nobody")
+        self.assertEqual(one._lookups.on(PICTURE), [], "a picture was fetched for nobody")
 
     def test_closing_the_page_takes_the_picture_off(self) -> None:
         # Kept running behind the closed page, it was fetched and decoded for
@@ -94,12 +96,12 @@ class WhenNobodyIsLooking(unittest.TestCase):
         one.setVideoWanted(True)
         one._on_video_resolved("yt:a", "https://example.invalid/v")
         one.setVideoWanted(False)
-        one._video_resolver = None
+        one._lookups.cancel(PICTURE)
         one._engine.calls.clear()
         one.setVideoWanted(True)
         self.assertEqual(one._engine.only("add_video"),
                          [("add_video", "https://example.invalid/v")])
-        self.assertIsNone(one._video_resolver, "a known picture was looked for again")
+        self.assertEqual(one._lookups.on(PICTURE), [], "a known picture was looked for again")
 
 
 class WhileTheWindowIsNotDrawn(unittest.TestCase):
@@ -127,13 +129,13 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one.play_items([song()])
         self.showing(one)
         one.setWindowShown(False)
-        one._video_resolver = None
+        one._lookups.cancel(PICTURE)
         one._engine.calls.clear()
         one.setWindowShown(True)
         self.assertTrue(one.videoWanted)
         self.assertEqual(one._engine.calls, [])
         self.assertEqual(one.videoStage, STAGE_SHOWING)
-        self.assertIsNone(one._video_resolver, "a known picture was looked for again")
+        self.assertEqual(one._lookups.on(PICTURE), [], "a known picture was looked for again")
 
     def test_with_the_page_closed_it_changes_nothing(self) -> None:
         one = player()
@@ -148,13 +150,13 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one = player()
         one.play_items([song()])
         one.setWindowShown(False)
-        one._video_resolver = None
+        one._lookups.cancel(PICTURE)
         one.setVideoWanted(True)
         self.assertFalse(one.videoWanted)
-        self.assertIsNone(one._video_resolver, "a picture was fetched for nobody")
+        self.assertEqual(one._lookups.on(PICTURE), [], "a picture was fetched for nobody")
         one.setWindowShown(True)
         self.assertTrue(one.videoWanted)
-        self.assertIsNotNone(one._video_resolver)
+        self.assertTrue(one._lookups.on(PICTURE))
 
     def test_the_page_closed_meanwhile_takes_it_off_once_back(self) -> None:
         one = player()
@@ -188,10 +190,10 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one = player()
         one.play_items([song(), song("yt:b")])
         one.setVideoWanted(True)
-        one._stop_next_video_resolvers()
+        one._lookups.cancel(NEXT_PICTURE)
         one.setWindowShown(False)
         one._prepare_next_picture()
-        self.assertEqual([r for r in one._next_video_resolvers if r.isRunning()], [])
+        self.assertEqual(one._lookups.on(NEXT_PICTURE), [])
 
 
 class TheWindowSaysSo(unittest.TestCase):
@@ -235,7 +237,7 @@ class WhatDeservesAPicture(unittest.TestCase):
         one.play_items([song(duration_s=200)])
         one.setVideoWanted(True)
         self.assertEqual(one.videoNote, "")
-        self.assertIsNotNone(one._video_resolver)
+        self.assertTrue(one._lookups.on(PICTURE))
 
     def test_so_is_a_long_one(self) -> None:
         # The picture costs something only while the page is open, so a ten
@@ -244,21 +246,21 @@ class WhatDeservesAPicture(unittest.TestCase):
         one.play_items([song(duration_s=10 * 3600)])
         one.setVideoWanted(True)
         self.assertEqual(one.videoNote, "")
-        self.assertIsNotNone(one._video_resolver)
+        self.assertTrue(one._lookups.on(PICTURE))
 
     def test_and_one_whose_length_is_not_known(self) -> None:
         one = player()
         one.play_items([song()])
         one._dur = 10 * 3600.0
         one.setVideoWanted(True)
-        self.assertIsNotNone(one._video_resolver)
+        self.assertTrue(one._lookups.on(PICTURE))
 
     def test_and_a_broadcast(self) -> None:
         one = player()
         one.play_items([song(live=True, duration_s=99999)])
         one.setVideoWanted(True)
         self.assertEqual(one.videoNote, "")
-        self.assertIsNotNone(one._video_resolver)
+        self.assertTrue(one._lookups.on(PICTURE))
 
 
 class OnceTheAddressIsKnown(unittest.TestCase):
@@ -303,7 +305,7 @@ class OnceTheAddressIsKnown(unittest.TestCase):
         one.play_items([song(duration_s=200)])
         one._video_addresses.put("yt:a", "https://example.invalid/v")
         one.setVideoWanted(True)
-        self.assertIsNone(one._video_resolver, "a picture already in hand was fetched")
+        self.assertEqual(one._lookups.on(PICTURE), [], "a picture already in hand was fetched")
         self.assertIn(("add_video", "https://example.invalid/v"), one._engine.calls)
 
     def test_a_song_with_none_says_so(self) -> None:
@@ -398,7 +400,7 @@ class TheSongAfterThisOne(unittest.TestCase):
         self.player._idle = False
 
     def looking_for(self):
-        return [r.key for r in self.player._next_video_resolvers if r.isRunning()]
+        return [r.key for r in self.player._lookups.on(NEXT_PICTURE)]
 
     def test_nothing_is_looked_for_while_no_page_is_open(self):
         self.player._prepare_next()
@@ -428,7 +430,7 @@ class TheSongAfterThisOne(unittest.TestCase):
     def test_sound_alone_looks_for_nothing(self):
         self.player.setVideoWanted(True)
         self.player.setAudioOnly(True)
-        self.player._next_video_resolvers = []
+        self.player._lookups.cancel(NEXT_PICTURE)
         self.player._prepare_next()
         self.assertEqual(self.looking_for(), [])
 
@@ -465,7 +467,7 @@ class TheSongAfterThisOne(unittest.TestCase):
         self.player.setVideoWanted(True)
         self.assertEqual(self.looking_for(), ["yt:b"])
         self.player.setVideoWanted(False)
-        self.assertEqual(self.player._next_video_resolvers, [])
+        self.assertEqual(self.looking_for(), [])
 
 
 class WhatIsBeingWaitedOn(unittest.TestCase):

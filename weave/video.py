@@ -26,23 +26,27 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
 
-from PySide6.QtCore import Property, QEvent, QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QEvent, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QWindow
 
 from . import format as fmt
-from . import net, trace
+from . import chapters, net, trace
 from .audio import (FACT_SPEC, HOLD_SPEED, VIDEO_HEIGHT_STEPS, AddressCache, _why,
-                    nothing_to_play, parse_chapters, parse_facts, reads_as_gone)
+                    nothing_to_play, parse_facts, reads_as_gone)
 from .budget import SPONSORBLOCK, Budget
 from .config import MOVING_ON, Config
 from .cookies import args as cookie_args
 from .cookies import twitch_token
 from .engine_libmpv import CURRENT, LibmpvEngine
-from .process import Cancelled, Timeout
+from .process import Timeout
 from .process import run as run_process
 from .sources import sponsorblock
 from .sources import streamlink
 from .sources.ytdlp import prepare
+from .worker import Crew, Worker
+
+# What a look up is for: the video itself, and its SponsorBlock segments.
+FINDING, SEGMENTS = "video", "segments"
 
 # On top of the music's. A name of its own at the sound server, so the two can
 # be told apart there and in a trace. The last frame is kept when a video ends,
@@ -466,11 +470,11 @@ def resolve_watch(cfg: Config, url: str, height: int, live: bool,
     # The picture is asked for first, so it comes first. A joined stream is one
     # address carrying both.
     return Found(addresses[0], addresses[1] if len(addresses) > 1 else "",
-                 parse_chapters(result.stdout), parse_facts(result.stdout),
+                 chapters.parse(result.stdout), parse_facts(result.stdout),
                  parse_extras(result.stdout))
 
 
-class _Finder(QThread):
+class _Finder(Worker):
     """Turns one video into what the player needs."""
 
     found = Signal(str, str, str, list, "QVariantMap", "QVariantMap")
@@ -486,12 +490,11 @@ class _Finder(QThread):
         self._height = height
         self._live = live
         self._login = login
-        self._cancel = threading.Event()
 
-    def cancel(self) -> None:
-        self._cancel.set()
+    def broke(self, said: str) -> None:
+        self.failed.emit(self.key, said)
 
-    def run(self) -> None:
+    def work(self) -> None:
         try:
             if self._login:
                 found = resolve_twitch(self._cfg, self._login, self._url, self._height,
@@ -499,8 +502,6 @@ class _Finder(QThread):
             else:
                 found = resolve_watch(self._cfg, self._url, self._height, self._live,
                                       self._cancel)
-        except Cancelled:
-            return
         except (FileNotFoundError, Timeout, NoAddress) as exc:
             said = str(exc) or "could not find the video"
             # The same care the music takes: the sentence a failed resolve
@@ -521,7 +522,7 @@ class _Finder(QThread):
                         dict(found.facts or {}), extras)
 
 
-class _SegmentFinder(QThread):
+class _SegmentFinder(Worker):
     """Asks SponsorBlock about one video. A failure costs only the marks, so
     it is written down in the trace and the video plays without them."""
 
@@ -534,12 +535,8 @@ class _SegmentFinder(QThread):
         self._cfg = cfg
         self.key = key
         self._video_id = video_id
-        self._cancel = threading.Event()
 
-    def cancel(self) -> None:
-        self._cancel.set()
-
-    def run(self) -> None:
+    def work(self) -> None:
         budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
         if budget.allowance(SPONSORBLOCK).empty:
             trace.mark("sponsorblock_refused", key=self.key)
@@ -550,7 +547,7 @@ class _SegmentFinder(QThread):
         try:
             found = sponsorblock.fetch(fetcher, self._video_id)
         except net.Cancelled:
-            return
+            raise
         except Exception as exc:
             budget.spend(SPONSORBLOCK, count=0, refused=1)
             trace.mark("sponsorblock_failed", key=self.key, why=f"{type(exc).__name__}: {exc}")
@@ -567,6 +564,7 @@ class VideoPlayer(QObject):
     queueChanged = Signal()
     stateChanged = Signal()
     progressChanged = Signal()
+    chaptersChanged = Signal()
     factsChanged = Signal()
     videoChanged = Signal()
     # The quality, the captions and the storyboard: what the menus on the
@@ -600,6 +598,7 @@ class VideoPlayer(QObject):
     def __init__(self, cfg: Config, db=None, parent: QObject | None = None,
                  engine=None) -> None:
         super().__init__(parent)
+        self.trackChanged.connect(self.chaptersChanged)
         self._cfg = cfg
         self._db = db
         self._engine = engine if engine is not None else LibmpvEngine(
@@ -617,8 +616,7 @@ class VideoPlayer(QObject):
         self._facts: dict[str, dict] = {}
         self._chapters: dict[str, tuple] = {}
         self._addresses = AddressCache()
-        self._finder: _Finder | None = None
-        self._finders: list[_Finder] = []
+        self._lookups = Crew(self)
         self._threshold = float(getattr(cfg, "watched_threshold", 0.85) or 0.85)
         # What is enough of one once a later one is gone on to.
         self._moving_on = min(float(getattr(cfg, "watched_moving_on", MOVING_ON) or MOVING_ON),
@@ -657,7 +655,6 @@ class VideoPlayer(QObject):
             said = db.get_state(SPONSOR_ACTION_STATE.format(one.key), one.default) if db else ""
             self._sponsor_actions[one.key] = said if said in sponsorblock.ACTIONS else one.default
         self._segments: dict[str, tuple] = {}
-        self._segment_finders: list[_SegmentFinder] = []
         # Segments let play this time through, by an Undo; the one skipped
         # last and when, which a late report from inside it does not skip a
         # second time; the button segment the position is in; the skip the
@@ -822,32 +819,20 @@ class VideoPlayer(QObject):
     def _get_queue_index(self) -> int:
         return self._at if 0 <= self._at < len(self._queue) else -1
 
-    def _get_chapters(self) -> list:
-        found = self._chapters.get(self._current().get("key") or "")
-        if not found or self._dur <= 0:
-            return []
-        return [{"title": one["title"], "start": one["start"],
-                 "at": max(0.0, min(1.0, one["start"] / self._dur))}
-                for one in found if one["start"] < self._dur]
+    def _marked(self) -> tuple:
+        return self._chapters.get(self._current().get("key") or "", ())
 
-    def _chapter_at(self, seconds: float) -> str:
-        found = self._chapters.get(self._current().get("key") or "")
-        name = ""
-        for one in found or ():
-            if one["start"] <= seconds:
-                name = one["title"]
-            else:
-                break
-        return name
+    def _get_chapters(self) -> list:
+        return chapters.marks(self._marked(), self._dur)
 
     def _get_current_chapter(self) -> str:
-        return self._chapter_at(self._pos + 0.5)
+        return chapters.name_at(self._marked(), self._pos + 0.5)
 
     @Slot(float, result=str)
     def chapterAt(self, along: float) -> str:
         """The chapter at that fraction of the video, for the pointer over
         the bar."""
-        return self._chapter_at(max(0.0, min(1.0, along)) * self._dur)
+        return chapters.name_at(self._marked(), max(0.0, min(1.0, along)) * self._dur)
 
     def _get_facts(self) -> dict:
         return dict(self._facts.get(self._current().get("key") or "", {}))
@@ -963,8 +948,9 @@ class VideoPlayer(QObject):
     ended = Property(bool, _get_ended, notify=stateChanged)
     videoShowing = Property(bool, _get_showing, notify=videoChanged)
     queue = Property("QVariantList", _get_queue, notify=queueChanged)
+    queueLength = Property(int, lambda self: len(self._queue), notify=queueChanged)
     queueIndex = Property(int, _get_queue_index, notify=queueChanged)
-    chapters = Property("QVariantList", _get_chapters, notify=progressChanged)
+    chapters = Property("QVariantList", _get_chapters, notify=chaptersChanged)
     currentChapter = Property(str, _get_current_chapter, notify=progressChanged)
     trackFacts = Property("QVariantMap", _get_facts, notify=factsChanged)
     ceiling = Property(int, _get_ceiling, notify=stateChanged)
@@ -1055,6 +1041,8 @@ class VideoPlayer(QObject):
             return
         if index == self._at:
             if index + 1 < len(self._queue):
+                if not self._finished_enough():
+                    self._keep_position()
                 waited = self._queue.pop(index)
                 self.queueChanged.emit()
                 if waited.get("waiting"):
@@ -1070,15 +1058,11 @@ class VideoPlayer(QObject):
 
     @Slot(int, int)
     def moveInQueue(self, from_place: int, to_place: int) -> None:
-        if not (0 <= from_place < len(self._queue)):
+        """Move a video to another place, which is the one it then has."""
+        places = range(len(self._queue))
+        if from_place == to_place or from_place not in places or to_place not in places:
             return
-        to_place = max(0, min(len(self._queue), int(to_place)))
-        if to_place in (from_place, from_place + 1):
-            return
-        entry = self._queue.pop(from_place)
-        if to_place > from_place:
-            to_place -= 1
-        self._queue.insert(to_place, entry)
+        self._queue.insert(to_place, self._queue.pop(from_place))
         if self._at == from_place:
             self._at = to_place
         elif from_place < self._at <= to_place:
@@ -1117,7 +1101,7 @@ class VideoPlayer(QObject):
     def stop(self) -> None:
         """Stop for good: where it was is kept, the queue goes."""
         self._keep_position()
-        self._stop_finder()
+        self._lookups.cancel(FINDING)
         self._engine.stop()
         waited = self.waitingKey
         self._stop_lingering()
@@ -1234,7 +1218,7 @@ class VideoPlayer(QObject):
 
     def _not_yet(self) -> None:
         """Said to be on, and it would not open. The picture stands on."""
-        self._stop_finder()
+        self._lookups.cancel(FINDING)
         self._engine.stop()
         self._opening = False
         self._finding = False
@@ -1295,7 +1279,7 @@ class VideoPlayer(QObject):
             return
         self._leave_the_wait()
         self._stop_lingering()
-        self._stop_finder()
+        self._lookups.cancel(FINDING)
         self._ready.start()
         self._ended = False
         self._caption_shown = ""
@@ -1331,16 +1315,15 @@ class VideoPlayer(QObject):
         finder.found.connect(self._on_found)
         finder.failed.connect(self._on_failed)
         finder.gone.connect(self._on_gone)
-        finder.finished.connect(self._sweep_finders)
-        self._finder = finder
-        self._finders.append(finder)
         trace.mark("video_finding", key=key, height=height)
-        finder.start()
+        self._lookups.start(FINDING, finder)
 
-    def _on_found(self, key: str, picture: str, sound: str, chapters: list,
+    def _on_found(self, key: str, picture: str, sound: str, marked: list,
                   facts: dict, extras: dict | None = None) -> None:
-        if chapters:
-            self._chapters[key] = tuple(chapters)
+        if marked:
+            self._chapters[key] = tuple(marked)
+            if key == self._current().get("key"):
+                self.chaptersChanged.emit()
         if extras:
             extras = dict(extras)
             asked = extras.pop("asked", None)
@@ -1429,14 +1412,6 @@ class VideoPlayer(QObject):
         self.stateChanged.emit()
         self.gone.emit(key)
 
-    def _stop_finder(self) -> None:
-        if self._finder is not None:
-            self._finder.cancel()
-            self._finder = None
-
-    def _sweep_finders(self) -> None:
-        self._finders = [one for one in self._finders if one.isRunning()]
-
     # ---- what the engine reports -----------------------------------------
 
     def _on_started(self, role: str) -> None:
@@ -1464,16 +1439,20 @@ class VideoPlayer(QObject):
             self._arrived()
         elif self._lingers and seconds - self._arrived_at > LINGER_S:
             self._stop_lingering()
-        self._pos = float(seconds)
+        before, self._pos = int(self._pos * 10), float(seconds)
         if self._live_since is None and self._get_is_live():
             self._live_since = (time.monotonic(), self._pos)
         self._count_watched()
-        self.progressChanged.emit()
+        # mpv reports every frame, and nothing drawn moves by less than a tenth
+        # of a second.
+        if int(self._pos * 10) != before:
+            self.progressChanged.emit()
         self._check_segments()
 
     def _on_duration(self, seconds: float) -> None:
         self._dur = float(seconds or 0.0)
         self.progressChanged.emit()
+        self.chaptersChanged.emit()
         # Whether a segment fits is weighed against the length.
         self.sponsorChanged.emit()
 
@@ -1885,16 +1864,11 @@ class VideoPlayer(QObject):
         key = str(entry.get("key") or "")
         if (not self._sponsor_on or entry.get("live") or not key.startswith("yt:")
                 or key in self._segments or self._db is None
-                or any(one.key == key and one.isRunning() for one in self._segment_finders)):
+                or self._lookups.asking(SEGMENTS, key)):
             return
         finder = _SegmentFinder(self._db, self._cfg, key, key.split(":", 1)[1], self)
         finder.found.connect(self._on_segments)
-        finder.finished.connect(self._sweep_segment_finders)
-        self._segment_finders.append(finder)
-        finder.start()
-
-    def _sweep_segment_finders(self) -> None:
-        self._segment_finders = [one for one in self._segment_finders if one.isRunning()]
+        self._lookups.start(SEGMENTS, finder)
 
     def _on_segments(self, key: str, found: list) -> None:
         self._segments[key] = tuple(found)
@@ -2021,11 +1995,5 @@ class VideoPlayer(QObject):
         self._again.stop()
         # A player made ready now would be made after it was closed.
         self._ready.stop()
-        running = [*self._finders, *self._segment_finders]
-        for finder in running:
-            if finder.isRunning():
-                finder.cancel()
-        for finder in running:
-            if finder.isRunning():
-                finder.wait(5000)
+        self._lookups.shutdown()
         self._engine.quit()

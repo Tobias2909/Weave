@@ -13,7 +13,7 @@ and asking separately would be another few seconds per song.
 import json
 import unittest
 
-from weave.audio import parse_chapters
+from weave.chapters import parse as parse_chapters
 
 # What yt-dlp actually printed for a real album upload, shortened. Measured
 # rather than invented, since the shape of this is the whole contract.
@@ -240,6 +240,15 @@ class OnThePlayer(unittest.TestCase):
         # would be drawn on top of the last pixel.
         self.at(10, length=300)
         self.assertEqual([one["title"] for one in self.player._get_chapters()], ["k.m."])
+
+    def test_they_are_said_when_they_change_and_not_as_it_plays(self):
+        said = []
+        self.player.chaptersChanged.connect(lambda: said.append(True))
+        self.player._on_position(5.0)
+        self.player._on_position(6.0)
+        self.assertEqual(said, [])
+        self.player._on_duration(904.0)
+        self.assertEqual(said, [True])
 
     def test_they_are_remembered_for_whoever_they_were_resolved_for(self):
         # A resolve that lands after the choice has moved on still learned

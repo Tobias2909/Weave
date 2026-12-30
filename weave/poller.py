@@ -27,14 +27,13 @@ forget.
 from __future__ import annotations
 
 import random
-import threading
 import time
 import traceback
 from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, Signal
 
 from . import backoff, ids, imagecache, tokens
 from .budget import (BROWSE, COMPANION, DISLIKES, FEEDS, OEMBED, PLAYER, SHORTS, SUGGEST, TWITCH,
@@ -45,7 +44,7 @@ from .db import Database
 from .ids import channel_key
 from .imagecache import qml_source, square_source
 from .net import Cancelled as FetchCancelled
-from .net import Fetcher, HttpError, Throttle
+from .net import Fetcher, HttpError
 from .process import Cancelled as ProcessCancelled
 from .process import run as run_process
 from .sources import channel as channel_source
@@ -60,6 +59,7 @@ from .sources import release as release_source
 from .sources import search as search_source
 from .sources import suggest as suggest_source
 from .sources.ytdlp import prepare
+from .worker import Worker
 
 
 def _spend(db: Database, cfg: Config, endpoint: str, count: int = 1, refused: int = 0) -> None:
@@ -70,71 +70,6 @@ def _spend(db: Database, cfg: Config, endpoint: str, count: int = 1, refused: in
     the whole truth rather than only the polling half of it.
     """
     Budget(db, cfg.budget_limits, cfg.budget_window_s).spend(endpoint, count, refused)
-
-
-class Worker(QThread):
-    """What every background worker here is built on.
-
-    Qt aborts the whole process if a running QThread is destroyed, so every
-    worker has to be stoppable, and the bridge cancels and waits for all of
-    them on the way out. Each worker used to declare its own cancel event and
-    its own cancel method, and twice a worker reached the person using the
-    application with an attribute its constructor had never set. What they all
-    need is here, once, so a new worker cannot forget it.
-    """
-
-    def __init__(self, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._cancel = threading.Event()
-
-    def cancel(self) -> None:
-        """Ask the work to stop. Honoured at the next check, and by every
-        subprocess and request underneath through the same event."""
-        self._cancel.set()
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancel.is_set()
-
-    @staticmethod
-    def _throttle_for(cfg: Config, slots: int = 1) -> Throttle:
-        """A throttle sized for one worker, with the configured gap."""
-        return Throttle(slots, cfg.min_request_interval_s)
-
-    # The work stopped on an exception nobody expected. Carries the
-    # exception's name and message, so the window can say what happened and
-    # put down whatever flag it raised while it waited.
-    crashed = Signal(str)
-
-    def run(self) -> None:
-        """Do the work, and never let an exception leave the thread.
-
-        An exception that escapes a QThread's run ends the thread quietly.
-        No signal the worker promised is emitted, so a flag the window raised
-        while it waited stays raised for the rest of the session, and the
-        only trace is a traceback on a terminal nobody is watching. A poll
-        died that way once and the window never refreshed again. So every
-        worker does its work in `work`, and this is the one place an
-        unexpected exception is caught, printed, and turned into a signal.
-
-        A cancel is not a failure and says nothing. The database connection
-        this thread opened belongs to this thread, so it is closed here on
-        every way out rather than by each worker on each of its exits.
-        """
-        try:
-            self.work()
-        except (FetchCancelled, ProcessCancelled):
-            pass
-        except Exception as exc:
-            traceback.print_exc()
-            self.crashed.emit(f"{type(exc).__name__}: {exc}")
-        finally:
-            db = getattr(self, "_db", None)
-            if db is not None:
-                db.close()
-
-    def work(self) -> None:
-        raise NotImplementedError(f"{type(self).__name__} defines no work")
 
 
 # How many channels whose streams tab has never been asked get asked in one

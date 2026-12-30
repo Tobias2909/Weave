@@ -387,6 +387,32 @@ class WhatThePlayerIsHoldingAsNext(unittest.TestCase):
                          "the window named a different song from the one played")
         self.assertTrue(one.hasQueue)
 
+    def test_the_song_on_repeat_taken_out_goes_on_to_the_one_after(self) -> None:
+        """A song on repeat is followed by itself, so nothing else was found to
+        follow it, and taking it out threw the whole queue away."""
+        one = playing(at=1)
+        one.setRepeat(2)
+        one.removeFromQueue(1)
+        self.assertEqual([row["title"] for row in one._queue], ["a", "c", "d"])
+        self.assertEqual(one.track["title"], "c")
+
+    def test_the_last_one_on_repeat_goes_on_from_the_top(self) -> None:
+        one = playing(at=3)
+        one.setRepeat(2)
+        one.removeFromQueue(3)
+        self.assertEqual(one.track["title"], "a")
+
+    def test_the_only_one_of_a_queue_that_repeats_stops(self) -> None:
+        """It follows itself as well, and the player went on playing a song
+        that no queue held any more."""
+        for mode in (1, 2):
+            with self.subTest(repeat=mode):
+                one = playing(titles="a")
+                one.setRepeat(mode)
+                one.removeFromQueue(0)
+                self.assertFalse(one.hasQueue)
+                self.assertEqual(one._engine.calls[-1], ("stop",))
+
     def test_a_song_put_on_the_end_is_arranged_for(self) -> None:
         """A queue of one is the case that shows it. Without asking again the
         player holds nothing, and the listening stops on a song that has a

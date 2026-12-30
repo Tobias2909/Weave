@@ -32,7 +32,6 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QObject,
-    QThread,
     QTimer,
     QVariantAnimation,
     Signal,
@@ -43,11 +42,12 @@ from .config import Config
 from .cookies import args as cookie_args
 from .sources.ytdlp import challenge_trouble, explain, prepare
 from .engine_libmpv import CURRENT, NEXT, LibmpvEngine
+from . import chapters, trace
 from . import format as fmt
-from . import trace
 from .imagecache import plain_source
-from .process import Cancelled, Timeout
+from .process import Timeout
 from .process import run as run_process
+from .worker import Crew, Worker
 
 # A live stream is only offered as picture and sound together, and the sound
 # gets better as the picture does. This variant is the sensible middle.
@@ -142,6 +142,10 @@ SEEK_NOTCH_S = 5.0
 HOLD_SPEED = 2.0
 
 REPEAT_OFF, REPEAT_ALL, REPEAT_ONE = 0, 1, 2
+
+# What a look up is for: the song playing and the one after it, the sound of
+# each and the picture.
+SONG, NEXT_SONG, PICTURE, NEXT_PICTURE = "song", "next song", "picture", "next picture"
 
 # What is being done about the picture, said plainly, for the line under the
 # picture. These are the real steps and not a guess at them: an address has to
@@ -269,39 +273,6 @@ def _facts_from(found: dict) -> dict:
     return out
 
 
-def parse_chapters(text: str) -> tuple[dict, ...]:
-    """The chapters yt-dlp printed, if the video has any.
-
-    A video with none prints NA, and the address is another line of the same
-    output, so the whole of it is looked at rather than a line counted off.
-    Anything without a title or a start is dropped: a mark on the bar that
-    cannot be named is worse than no mark.
-    """
-    for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("["):
-            continue
-        try:
-            found = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(found, list):
-            continue
-        out = []
-        for one in found:
-            if not isinstance(one, dict):
-                continue
-            title = str(one.get("title") or "").strip()
-            start = one.get("start_time")
-            end = one.get("end_time")
-            if not title or not isinstance(start, (int, float)):
-                continue
-            out.append({"title": title, "start": float(start),
-                        "end": float(end) if isinstance(end, (int, float)) else 0.0})
-        return tuple(out)
-    return ()
-
-
 def resolve_video(cfg: Config, url: str,
                   cancel: threading.Event | None = None,
                   height: int = VIDEO_HEIGHT) -> str:
@@ -403,7 +374,7 @@ def resolve_address(cfg: Config, url: str, live: bool,
     result = run_process(command, cancel=cancel, timeout=180)
     for line in result.stdout.splitlines():
         if line.startswith("http"):
-            return Resolved(line, parse_chapters(result.stdout),
+            return Resolved(line, chapters.parse(result.stdout),
                             parse_facts(result.stdout))
     raise _NoAddress(_why(result.stderr or ""))
 
@@ -493,7 +464,7 @@ class AddressCache:
         self._held.pop(key, None)
 
 
-class _Resolver(QThread):
+class _Resolver(Worker):
     """Turns one entry into a playable address."""
 
     resolved = Signal(str, str, list, "QVariantMap")
@@ -509,16 +480,13 @@ class _Resolver(QThread):
         self.key = key
         self._url = url
         self._live = live
-        self._cancel = threading.Event()
 
-    def cancel(self) -> None:
-        self._cancel.set()
+    def broke(self, said: str) -> None:
+        self.failed.emit(self.key, said)
 
-    def run(self) -> None:
+    def work(self) -> None:
         try:
             found = resolve_address(self._cfg, self._url, self._live, self._cancel)
-        except Cancelled:
-            return
         except (FileNotFoundError, Timeout, _NoAddress) as exc:
             said = str(exc) or "could not resolve the track"
             # The sentence first, since a private or a removed one says so
@@ -537,7 +505,7 @@ class _Resolver(QThread):
                            dict(found.facts or {}))
 
 
-class _VideoResolver(QThread):
+class _VideoResolver(Worker):
     """Turns one entry into a picture, when something is open to show it."""
 
     resolved = Signal(str, str)
@@ -551,17 +519,14 @@ class _VideoResolver(QThread):
         self.key = key
         self._url = url
         self._height = height
-        self._cancel = threading.Event()
 
-    def cancel(self) -> None:
-        self._cancel.set()
+    def broke(self, said: str) -> None:
+        self.failed.emit(self.key, said)
 
-    def run(self) -> None:
+    def work(self) -> None:
         try:
             found = resolve_video(self._cfg, self._url, self._cancel,
                                   self._height)
-        except Cancelled:
-            return
         except (FileNotFoundError, Timeout) as exc:
             self.failed.emit(self.key, str(exc) or "could not find the picture")
             return
@@ -584,6 +549,10 @@ class AudioPlayer(QObject):
     # page asks for words and comments again on trackChanged, and those cost
     # requests, so facts arriving must not read as a different song.
     factsChanged = Signal()
+    # The songs inside a track, which are known once and then stay as they are.
+    # Read on every tenth of a second with the position, each reading built the
+    # whole list again and the bar threw its marks away and drew them anew.
+    chaptersChanged = Signal()
     # Whether the song is a broadcast, which a look up can find out after the
     # song began. Its own signal for the same reason as the facts.
     liveChanged = Signal()
@@ -602,14 +571,14 @@ class AudioPlayer(QObject):
                  engine: LibmpvEngine | None = None) -> None:
         super().__init__(parent)
         self.trackChanged.connect(self.liveChanged)
+        self.trackChanged.connect(self.chaptersChanged)
         self._cfg = cfg
         self._db = db
         self._queue: list[dict] = []
         self._order: list[int] = []
         self._at = -1
         self._loading = False
-        self._resolver: _Resolver | None = None
-        self._next_resolvers: list[_Resolver] = []
+        self._lookups = Crew(self)
         self._addresses = AddressCache()
         # What each track's chapters are, by track key. A video that is really
         # an album marks its songs in them, and they came free with the address
@@ -679,12 +648,6 @@ class AudioPlayer(QObject):
         # Sound alone, whatever is open. Remembered, because it is a way of
         # listening rather than something done to one song.
         self._audio_only = (db.get_state("music_audio_only", "0") == "1") if db else False
-        self._video_resolver: _VideoResolver | None = None
-        # The picture for the song AFTER this one, found while there is time,
-        # so a song change shows it at once instead of two and a half seconds
-        # later. A list rather than one, the way the sound's own look ahead is
-        # kept, since a queue can be walked faster than a resolve finishes.
-        self._next_video_resolvers: list = []
         # Where each song's picture is, kept the way the sound's addresses
         # are and not in a plain map. A signed address stops being accepted
         # after a few hours, and a map that never forgets one hands a dead
@@ -790,45 +753,17 @@ class AudioPlayer(QObject):
         """
         return 0 if self._get_is_live() else int(self._dur)
 
+    def _songs(self) -> tuple:
+        return self._chapters.get(self._current().get("key") or "", ())
+
     def _get_chapters(self) -> list:
-        """Where this track's songs begin, for the marks on the bar.
-
-        Handed over with each start already a fraction of the whole, because
-        the bar is drawn in fractions and a length of zero is a real state
-        here, right up until mpv reports one.
-        """
-        found = self._chapters.get(self._current().get("key") or "")
-        if not found or self._dur <= 0:
-            return []
-        return [{"title": one["title"], "start": one["start"],
-                 "at": max(0.0, min(1.0, one["start"] / self._dur))}
-                for one in found if one["start"] < self._dur]
-
-    def _song_at(self, seconds: float) -> str:
-        """Which song of this track is the one at that moment.
-
-        The last one that has begun, so a track whose first chapter starts
-        part way in says nothing over the beginning rather than naming the one
-        that comes after. One rule, used by the line under the title and by
-        what the pointer says over the bar, so the two can never disagree
-        about the same second.
-        """
-        found = self._chapters.get(self._current().get("key") or "")
-        if not found:
-            return ""
-        name = ""
-        for one in found:
-            if one["start"] <= seconds:
-                name = one["title"]
-            else:
-                break
-        return name
+        return chapters.marks(self._songs(), self._dur)
 
     def _get_current_chapter(self) -> str:
         # Half a second of slack, because a position arrives a moment after the
         # song it belongs to has started and naming the one before it for that
         # moment reads as the line lagging.
-        return self._song_at(self._pos + 0.5)
+        return chapters.name_at(self._songs(), self._pos + 0.5)
 
     @Slot(float, result=str)
     def songAt(self, along: float) -> str:
@@ -837,7 +772,7 @@ class AudioPlayer(QObject):
         fractions and the length lives here."""
         if self._dur <= 0:
             return ""
-        return self._song_at(max(0.0, min(1.0, along)) * self._dur)
+        return chapters.name_at(self._songs(), max(0.0, min(1.0, along)) * self._dur)
 
     def _get_volume(self) -> int:
         # What was asked for, not what a fade happens to be passing through.
@@ -896,16 +831,6 @@ class AudioPlayer(QObject):
             return []
         return [dict(self._queue[i]) for i in self._order if 0 <= i < len(self._queue)]
 
-    def _get_still_to_come(self) -> int:
-        """How many have not been played yet, for the button that opens the
-        list. Zero means there is nothing after this one."""
-        if not self._queue or self._at not in self._order:
-            return 0
-        place = self._order.index(self._at)
-        if self._repeat_mode == REPEAT_ALL:
-            return max(0, len(self._order) - 1)
-        return len(self._order) - place - 1
-
     track = Property("QVariantMap", _get_track, notify=trackChanged)
     playing = Property(bool, _get_playing, notify=stateChanged)
     loading = Property(bool, _get_loading, notify=stateChanged)
@@ -917,9 +842,7 @@ class AudioPlayer(QObject):
     length = Property(int, _get_length, notify=progressChanged)
     isLive = Property(bool, _get_is_live, notify=liveChanged)
     holdingFast = Property(bool, lambda self: self._held_fast, notify=stateChanged)
-    # Bound to progress rather than to the track, because the length arrives
-    # from mpv after the track does and the marks cannot be placed without it.
-    chapters = Property("QVariantList", _get_chapters, notify=progressChanged)
+    chapters = Property("QVariantList", _get_chapters, notify=chaptersChanged)
     currentChapter = Property(str, _get_current_chapter, notify=progressChanged)
     volume = Property(int, _get_volume, notify=stateChanged)
     shuffle = Property(bool, _get_shuffle, notify=stateChanged)
@@ -927,7 +850,7 @@ class AudioPlayer(QObject):
     repeatLabel = Property(str, _get_repeat_label, notify=stateChanged)
     autoPause = Property(bool, _get_auto_pause, notify=stateChanged)
     pressAdds = Property(bool, lambda self: self._press_adds, notify=stateChanged)
-    queueLength = Property(int, _get_queue_length, notify=trackChanged)
+    queueLength = Property(int, _get_queue_length, notify=queueChanged)
     queue = Property("QVariantList", _get_queue, notify=queueChanged)
 
     def _get_queue_index(self) -> int:
@@ -935,7 +858,6 @@ class AudioPlayer(QObject):
         return self._order.index(self._at) if self._at in self._order else -1
 
     queueIndex = Property(int, _get_queue_index, notify=trackChanged)
-    stillToCome = Property(int, _get_still_to_come, notify=trackChanged)
 
     # ---- the queue -------------------------------------------------------
 
@@ -993,6 +915,17 @@ class AudioPlayer(QObject):
             return self._order[0]
         return None
 
+    def _following(self) -> int | None:
+        """What is played once the song playing is taken away, or None when it
+        was the last there is. Not the same as what comes next: a song on
+        repeat is followed by itself, and that is the one that is going."""
+        if self._at not in self._order or len(self._order) < 2:
+            return None
+        place = self._order.index(self._at) + 1
+        if place < len(self._order):
+            return self._order[place]
+        return self._order[0] if self._repeat_mode != REPEAT_OFF else None
+
     # ---- starting a track ------------------------------------------------
 
     def _remember(self, entry: dict) -> None:
@@ -1046,8 +979,7 @@ class AudioPlayer(QObject):
         self._video_stage = ""
         self.trackChanged.emit()
         self.progressChanged.emit()
-        if self._resolver is not None and self._resolver.isRunning():
-            self._resolver.cancel()
+        self._lookups.cancel(SONG)
         address = None if entry.get("live") else self._addresses.get(entry["key"])
         if address:
             self._loading = False
@@ -1056,11 +988,11 @@ class AudioPlayer(QObject):
             return
         self._loading = True
         self.stateChanged.emit()
-        self._resolver = self._make_resolver(entry)
-        self._resolver.resolved.connect(self._on_resolved)
-        self._resolver.failed.connect(self._on_resolve_failed)
-        self._resolver.gone.connect(self._on_resolve_gone)
-        self._resolver.start()
+        resolver = self._make_resolver(entry)
+        resolver.resolved.connect(self._on_resolved)
+        resolver.failed.connect(self._on_resolve_failed)
+        resolver.gone.connect(self._on_resolve_gone)
+        self._lookups.start(SONG, resolver)
 
     def _on_resolved(self, key: str, address: str, chapters: list | None = None,
                      facts: dict | None = None) -> None:
@@ -1163,15 +1095,13 @@ class AudioPlayer(QObject):
             self._engine.append(address)
             self._appended = wanted
             return
-        if any(r.key == entry["key"] and r.isRunning() for r in self._next_resolvers):
+        if self._lookups.asking(NEXT_SONG, entry["key"]):
             return
         resolver = self._make_resolver(entry)
         resolver.resolved.connect(self._on_next_resolved)
         resolver.gone.connect(self._on_next_gone)
         resolver.failed.connect(self._on_next_failed)
-        resolver.finished.connect(self._sweep_resolvers)
-        self._next_resolvers.append(resolver)
-        resolver.start()
+        self._lookups.start(NEXT_SONG, resolver)
 
     def _prepare_next_picture(self) -> None:
         """Find the next song's picture while this one is still playing.
@@ -1194,29 +1124,14 @@ class AudioPlayer(QObject):
         key = entry.get("key", "")
         if not key or self._video_addresses.get(key):
             return
-        if any(r.key == key and r.isRunning() for r in self._next_video_resolvers):
+        if self._lookups.asking(NEXT_PICTURE, key):
             return
         resolver = self._make_video_resolver(entry)
         # The same handler the current song's picture uses. It writes the
         # address down and only hands it to the player when it belongs to the
         # song playing, which this one does not yet.
         resolver.resolved.connect(self._on_video_resolved)
-        resolver.finished.connect(self._sweep_video_resolvers)
-        self._next_video_resolvers.append(resolver)
-        resolver.start()
-
-    def _sweep_video_resolvers(self) -> None:
-        self._next_video_resolvers = [r for r in self._next_video_resolvers
-                                      if r.isRunning()]
-
-    def _stop_next_video_resolvers(self) -> None:
-        """Closing the page stops looking ahead. What was already found is
-        kept, since it costs nothing to keep and saves the whole wait if the
-        page is opened again before that song comes round."""
-        for resolver in self._next_video_resolvers:
-            if resolver.isRunning():
-                resolver.cancel()
-        self._next_video_resolvers = []
+        self._lookups.start(NEXT_PICTURE, resolver)
 
     def _on_next_resolved(self, key: str, address: str,
                           chapters: list | None = None,
@@ -1273,9 +1188,6 @@ class AudioPlayer(QObject):
         """
         trace.mark("next_failed", key=key, why=why[:120])
 
-    def _sweep_resolvers(self) -> None:
-        self._next_resolvers = [r for r in self._next_resolvers if r.isRunning()]
-
     # ---- what a look up says beside the address ---------------------------
 
     def _learned(self, key: str, chapters: list | None,
@@ -1283,6 +1195,8 @@ class AudioPlayer(QObject):
         """Keep what a look up said about a song, whichever look up it was."""
         if chapters:
             self._chapters[key] = tuple(chapters)
+            if key == self._current().get("key"):
+                self.chaptersChanged.emit()
         if facts:
             self._facts[key] = dict(facts)
             self.factsChanged.emit()
@@ -1326,6 +1240,8 @@ class AudioPlayer(QObject):
     def _on_duration(self, seconds: float) -> None:
         self._dur = seconds
         self.progressChanged.emit()
+        # The marks are placed by the length, which arrives after the track.
+        self.chaptersChanged.emit()
 
     def _read_duration(self) -> float:
         """What the player says its length is right now.
@@ -1650,7 +1566,7 @@ class AudioPlayer(QObject):
         if not (0 <= index < len(self._queue)):
             return
         was_current = index == self._at
-        following = self._next_index() if was_current else None
+        following = self._following() if was_current else None
         held = self._appended
         self._queue.pop(index)
         self._order = [i - 1 if i > index else i
@@ -1792,8 +1708,7 @@ class AudioPlayer(QObject):
         if self._dur <= 0 or self._idle:
             return
         along = max(0.0, min(1.0, along))
-        found = self._chapters.get(self._current().get("key") or "")
-        starts = [one["start"] for one in found or () if one["start"] < self._dur]
+        starts = [one["start"] for one in self._songs() if one["start"] < self._dur]
         if not starts:
             self.seek(along)
             return
@@ -1980,9 +1895,10 @@ class AudioPlayer(QObject):
             # back from the address already known, a frame in about a second.
             # Kept running behind the closed page instead, it was fetched and
             # decoded for nobody until the song ended, which for a long mix
-            # played as music is hours.
-            self._stop_video_resolver()
-            self._stop_next_video_resolvers()
+            # played as music is hours. What was already found ahead is kept,
+            # and saves the whole wait if the page is opened again in time.
+            self._lookups.cancel(PICTURE)
+            self._lookups.cancel(NEXT_PICTURE)
             self._engine.drop_video()
             self._video_note = ""
             self._video_stage = ""
@@ -2012,11 +1928,11 @@ class AudioPlayer(QObject):
             self.videoChanged.emit()
             return
         self._video_stage = STAGE_LOOKING
-        self._stop_video_resolver()
-        self._video_resolver = self._make_video_resolver(entry)
-        self._video_resolver.resolved.connect(self._on_video_resolved)
-        self._video_resolver.failed.connect(self._on_video_failed)
-        self._video_resolver.start()
+        self._lookups.cancel(PICTURE)
+        resolver = self._make_video_resolver(entry)
+        resolver.resolved.connect(self._on_video_resolved)
+        resolver.failed.connect(self._on_video_failed)
+        self._lookups.start(PICTURE, resolver)
         self.videoChanged.emit()
 
     def _on_video_resolved(self, key: str, url: str) -> None:
@@ -2091,7 +2007,7 @@ class AudioPlayer(QObject):
         if self._db is not None:
             self._db.set_state("music_audio_only", "1" if value else "0")
         if value:
-            self._stop_video_resolver()
+            self._lookups.cancel(PICTURE)
             self._video_note = ""
             self._video_stage = ""
             self._engine.drop_video()
@@ -2099,11 +2015,6 @@ class AudioPlayer(QObject):
             self._start_video()
         self.stateChanged.emit()
         self.videoChanged.emit()
-
-    def _stop_video_resolver(self) -> None:
-        if self._video_resolver is not None and self._video_resolver.isRunning():
-            self._video_resolver.cancel()
-        self._video_resolver = None
 
     def _watch_stage(self) -> None:
         """Note each step the picture takes, and wait on the ones that wait."""
@@ -2239,22 +2150,11 @@ class AudioPlayer(QObject):
         return self._paused_for_video
 
     def shutdown(self) -> None:
-        # Every resolver still running is cancelled and waited for. Qt treats
-        # destroying a thread that is still running as fatal, and the ones
-        # let go of are the likeliest to be: a picture asked for when the page
-        # closed or the song changed, cancelled and forgotten while it was
-        # still stopping its yt-dlp, took the process down at the exit when
-        # the window was closed straight after. Each was made a child of this
-        # player, which is how all of them are found.
-        self._stop_video_resolver()
-        held = [self._resolver, *self._next_resolvers, *self._next_video_resolvers]
-        held += [one for one in self.findChildren(QThread) if one not in held]
-        for resolver in held:
-            if resolver is not None and resolver.isRunning():
-                resolver.cancel()
-        for resolver in held:
-            if resolver is not None and resolver.isRunning():
-                resolver.wait(5000)
+        # The ones told to stop earlier are waited for as well: a picture asked
+        # for when the page closed or the song changed was still stopping its
+        # yt-dlp when the window was closed straight after, and took the
+        # process down.
+        self._lookups.shutdown()
         self._engine.quit()
 
 

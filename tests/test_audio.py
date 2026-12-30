@@ -14,9 +14,12 @@ from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QThread, QTime
 from weave.audio import (
     ADDRESS_MARGIN_S,
     FADE_MS,
+    NEXT_SONG,
+    PICTURE,
     RECOVER_COOLDOWN_S,
     RECOVER_LIMIT,
     RECOVER_WINDOW_S,
+    SONG,
     TOGGLE_FADE_MS,
     VIDEO_FADE_MS,
     AddressCache,
@@ -248,16 +251,6 @@ class TheQueue(_Base):
         self.player._at = -1
         self.assertEqual(self.player.queue, [])
 
-    def test_how_many_are_still_to_come(self):
-        self.assertEqual(self.player.stillToCome, 3)
-        self.player._at = 3
-        self.assertEqual(self.player.stillToCome, 0)
-
-    def test_repeating_the_whole_queue_means_there_is_always_more(self):
-        self.player._at = 3
-        self.player.setRepeat(1)
-        self.assertEqual(self.player.stillToCome, 3)
-
     def test_what_comes_next(self):
         self.assertEqual(self.player._next_index(), 1)
         self.player._at = 3
@@ -342,12 +335,12 @@ class StartingATrack(_Base):
         self.player._start_current()
         self.assertEqual(self.engine.only("load"), [])
         self.assertTrue(self.player.loading)
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
 
     def test_what_comes_back_is_played_and_remembered(self):
         self.queue("aaa", "bbb")
         self.player._start_current()
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
         self.player._on_resolved("yt:aaa", signed("aaa"))
         self.assertEqual(self.engine.only("load"), [("load", signed("aaa"), None)])
         self.assertEqual(self.player._addresses.get("yt:aaa"), signed("aaa"))
@@ -355,7 +348,7 @@ class StartingATrack(_Base):
     def test_an_answer_for_something_no_longer_wanted_is_ignored(self):
         self.queue("aaa", "bbb")
         self.player._start_current()
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
         self.player._on_resolved("yt:zzz", signed("zzz"))
         self.assertEqual(self.engine.only("load"), [])
 
@@ -364,7 +357,7 @@ class StartingATrack(_Base):
         self.player._rebuild_order()
         self.player._at = 0
         self.player._start_current()
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
         self.player._on_resolved("yt:live", "https://x/playlist.m3u8")
         self.assertEqual(self.engine.only("load"), [("load", "https://x/playlist.m3u8", None)])
         self.assertIsNone(self.player._addresses.get("yt:live"))
@@ -396,17 +389,15 @@ class TheTrackAfter(_Base):
     def test_an_unknown_next_address_is_resolved_in_the_background(self):
         self.player._start_current()
         self.assertEqual(self.engine.only("append"), [])
-        self.assertEqual(len(self.player._next_resolvers), 1)
-        for r in self.player._next_resolvers:
-            r.cancel()
+        self.assertEqual(len(self.player._lookups.on(NEXT_SONG)), 1)
+        self.player._lookups.cancel(NEXT_SONG)
         self.player._on_next_resolved("yt:bbb", signed("bbb"))
         self.assertEqual(self.engine.only("append"), [("append", signed("bbb"))])
         self.assertEqual(self.player._appended, 1)
 
     def test_a_late_answer_for_a_track_no_longer_next_is_only_remembered(self):
         self.player._start_current()
-        for r in self.player._next_resolvers:
-            r.cancel()
+        self.player._lookups.cancel(NEXT_SONG)
         self.player._at = 2
         self.player._on_next_resolved("yt:bbb", signed("bbb"))
         self.assertEqual(self.engine.only("append"), [])
@@ -417,7 +408,7 @@ class TheTrackAfter(_Base):
         self.cache("ccc")
         self.player._start_current()
         self.assertEqual(self.engine.only("append"), [])
-        self.assertEqual(self.player._next_resolvers, [])
+        self.assertEqual(self.player._lookups.on(NEXT_SONG), [])
 
     def test_repeat_all_queues_the_first_after_the_last(self):
         self.player._at = 2
@@ -531,7 +522,7 @@ class NothingHeldBehindTheSong(_Base):
     def test_a_look_ahead_that_failed_says_nothing_about_the_song_playing(self):
         reported = []
         self.player.failed.connect(reported.append)
-        self.player._next_resolvers[-1].failed.emit("yt:bbb", "HTTP Error 403")
+        self.player._lookups.on(NEXT_SONG)[-1].failed.emit("yt:bbb", "HTTP Error 403")
         self.assertEqual(reported, [])
         self.assertEqual(self.player._at, 0)
 
@@ -710,7 +701,7 @@ class Recovery(_Base):
         # The old address is dropped, so a new one has to be resolved.
         self.assertIsNone(self.player._addresses.get("yt:aaa"))
         self.assertTrue(self.player.loading)
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
         self.player._on_resolved("yt:aaa", signed("aaa2"))
         self.assertEqual(self.engine.only("load"), [("load", signed("aaa2"), 65.0)])
         self.assertEqual(self.reported, [])
@@ -721,14 +712,14 @@ class Recovery(_Base):
         self.engine.ended.emit("error")
         self.assertEqual(self.player._recover_count, 1)
         self.assertEqual(self.reported, [])
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
 
     def test_it_gives_up_rather_than_looping_for_ever(self):
         import time
         for n in range(RECOVER_LIMIT):
             self.player._recover_at = time.monotonic() - RECOVER_COOLDOWN_S - 1
             self.engine.ended.emit("error")
-            self.player._resolver.cancel()
+            self.player._lookups.cancel(SONG)
         self.player._recover_at = time.monotonic() - RECOVER_COOLDOWN_S - 1
         self.engine.ended.emit("error")
         self.assertEqual(len(self.reported), 1)
@@ -740,7 +731,7 @@ class Recovery(_Base):
         self.engine.ended.emit("error")
         self.assertEqual(self.player._recover_count, 1)
         self.assertEqual(self.reported, [])
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
 
     def test_a_different_track_is_a_clean_slate(self):
         self.player._recover_count = RECOVER_LIMIT
@@ -759,7 +750,7 @@ class Recovery(_Base):
         self.player._stall_timer.stop()
         self.player._on_stalled_too_long()
         self.assertTrue(self.player.loading)
-        self.player._resolver.cancel()
+        self.player._lookups.cancel(SONG)
 
     def test_buffering_that_comes_back_is_left_alone(self):
         self.engine.bufferingChanged.emit(True)
@@ -1015,7 +1006,7 @@ class TheWindowClosing(_Base):
 
     def test_and_one_let_go_of_when_the_page_closed(self):
         self.player._start_video()
-        self.player._stop_video_resolver()
+        self.player._lookups.cancel(PICTURE)
         self.player.shutdown()
         self.assertEqual(self.still_running(), [])
 

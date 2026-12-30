@@ -20,6 +20,7 @@ from test_audio import FakeEngine, FakeResolver  # noqa: E402
 from test_video_wanted import FakeVideoResolver, song  # noqa: E402
 
 from weave import audio  # noqa: E402
+from weave.audio import PICTURE  # noqa: E402
 from weave.config import Config  # noqa: E402
 from weave.ui.bridge import Bridge  # noqa: E402
 
@@ -245,7 +246,7 @@ class SoundAlone(unittest.TestCase):
         one.setAudioOnly(True)
         one.play_items([song(duration_s=200)])
         one.setVideoWanted(True)
-        self.assertIsNone(one._video_resolver, "a picture was fetched for sound alone")
+        self.assertEqual(one._lookups.on(PICTURE), [], "a picture was fetched for sound alone")
 
     def test_turning_it_on_stops_the_one_already_running(self) -> None:
         # Waiting for the next song would be ignoring what was asked for: the
@@ -263,7 +264,7 @@ class SoundAlone(unittest.TestCase):
         one.setVideoWanted(True)
         one.setAudioOnly(True)
         one.setAudioOnly(False)
-        self.assertIsNotNone(one._video_resolver)
+        self.assertTrue(one._lookups.on(PICTURE))
 
     def test_an_answer_arriving_late_is_not_shown(self) -> None:
         one = self.player()
