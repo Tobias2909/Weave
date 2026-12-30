@@ -620,35 +620,55 @@ Item {
                             }
                         }
 
-                        Flow {
-                            objectName: "shelfRow" + shelf.shelfIndex
+                        // The tiles are made once the section is within a
+                        // window's height of being looked at, and kept from
+                        // then on. All of them at once is a stand still on
+                        // opening the page, for tiles mostly far below it.
+                        // The room they take is known, so nothing moves.
+                        Loader {
+                            id: tiles
+                            readonly property int rows: Math.ceil(shelf.shown / view.perRow)
+                            // Every section is at the top until it is put in
+                            // its place.
+                            readonly property bool near: (shelf.index === 0 || shelf.y > 0)
+                                && shelf.y < shelfArea.contentY + 2 * shelfArea.height
+                                && shelf.y + shelf.height > shelfArea.contentY - shelfArea.height
+                            active: false
+                            onNearChanged: if (near) active = true
+                            Component.onCompleted: if (near) active = true
                             Layout.fillWidth: true
-                            spacing: view.tileSpacing
-                            Repeater {
-                                model: shelf.modelData.items
-                                MusicTile {
-                                    required property var modelData
-                                    required property int index
-                                    // A Flow skips what is not visible, so what
-                                    // does not fit costs a delegate and no
-                                    // space, and no picture either.
-                                    visible: index < shelf.shown
-                                    width: view.tileWidth
-                                    height: view.tileHeight
-                                    title: modelData.title
-                                    subtitle: modelData.subtitle
-                                    picture: index < shelf.shown ? modelData.thumbnail : ""
-                                    removable: shelf.saved
-                                    // The name under a tile goes to whoever
-                                    // made it, where the entry carries an
-                                    // address for them.
-                                    subtitleLeads: (modelData.artistId || "") !== ""
-                                    onSubtitleChosen: App.openArtistChannel(modelData.artistId)
-                                    onChosen: shelf.saved ? App.playSource(modelData.sourceId)
-                                                          : App.playShelfItem(shelf.shelfIndex, index)
-                                    onAskedFor: if (!shelf.saved)
-                                                    view.askAbout(shelf.shelfIndex, index)
-                                    onRemoveRequested: App.removeSource(modelData.sourceId)
+                            Layout.preferredHeight: rows * view.tileHeight
+                                                    + (rows - 1) * view.tileSpacing
+                            sourceComponent: Flow {
+                                objectName: "shelfRow" + shelf.shelfIndex
+                                spacing: view.tileSpacing
+                                Repeater {
+                                    model: shelf.modelData.items
+                                    MusicTile {
+                                        required property var modelData
+                                        required property int index
+                                        // A Flow skips what is not visible, so
+                                        // what does not fit costs a delegate and
+                                        // no space, and no picture either.
+                                        visible: index < shelf.shown
+                                        width: view.tileWidth
+                                        height: view.tileHeight
+                                        title: modelData.title
+                                        subtitle: modelData.subtitle
+                                        picture: index < shelf.shown ? modelData.thumbnail : ""
+                                        removable: shelf.saved
+                                        // The name under a tile goes to whoever
+                                        // made it, where the entry carries an
+                                        // address for them.
+                                        subtitleLeads: (modelData.artistId || "") !== ""
+                                        onSubtitleChosen: App.openArtistChannel(modelData.artistId)
+                                        onChosen: shelf.saved
+                                                  ? App.playSource(modelData.sourceId)
+                                                  : App.playShelfItem(shelf.shelfIndex, index)
+                                        onAskedFor: if (!shelf.saved)
+                                                        view.askAbout(shelf.shelfIndex, index)
+                                        onRemoveRequested: App.removeSource(modelData.sourceId)
+                                    }
                                 }
                             }
                         }
