@@ -43,10 +43,6 @@ _ACTION = re.compile("^\x01ACTION (.*)\x01$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
-class ChatError(RuntimeError):
-    pass
-
-
 @dataclass(frozen=True)
 class Emote:
     """One emote: where its picture is."""
@@ -257,7 +253,6 @@ def read(channel: str, said: Callable[[Event], None], cancel: threading.Event,
             sock.sendall(f"JOIN #{channel.lower()}\r\n".encode())
             if joined is not None:
                 joined()
-            pause = 1.0
             buffer = b""
             last_heard = time.monotonic()
             while not cancel.is_set():
@@ -271,6 +266,9 @@ def read(channel: str, said: Callable[[Event], None], cancel: threading.Event,
                     continue
                 if not data:
                     break
+                # Only now: a server that takes the join and drops the line
+                # must not be asked every second for ever.
+                pause = 1.0
                 last_heard = time.monotonic()
                 buffer += data
                 while b"\r\n" in buffer:

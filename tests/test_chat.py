@@ -6,13 +6,16 @@ with every name, id and line made up.
 """
 
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from PySide6.QtCore import QCoreApplication
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QEvent
 
-from weave import chat
+from weave import chat, net
 from weave.config import Config
 from weave.sources import twitchchat, youtubechat
 
@@ -378,6 +381,42 @@ class _Room(unittest.TestCase):
         self.room._release()
 
 
+class ADroppingSocket(FakeSocket):
+    def __init__(self, lines):
+        super().__init__(lines, threading.Event())
+
+
+class Pauses(threading.Event):
+    """A cancel that notes how long each pause would have been, and is set
+    after a few of them."""
+
+    def __init__(self, count):
+        super().__init__()
+        self.waited = []
+        self._count = count
+
+    def wait(self, timeout=None):
+        self.waited.append(timeout)
+        if len(self.waited) >= self._count:
+            self.set()
+        return self.is_set()
+
+
+class ComingBackToTwitch(unittest.TestCase):
+    def test_a_server_that_takes_the_join_and_drops_is_asked_ever_less_often(self):
+        cancel = Pauses(4)
+        twitchchat.read("alpha", lambda _e: None, cancel,
+                        connect=lambda: ADroppingSocket([]))
+        self.assertEqual(cancel.waited, [1.0, 2.0, 4.0, 8.0])
+
+    def test_once_something_has_arrived_the_pause_starts_over(self):
+        cancel = Pauses(4)
+        lines = [[], [], [privmsg("hi").encode() + b"\r\n"], []]
+        twitchchat.read("alpha", lambda _e: None, cancel,
+                        connect=lambda: ADroppingSocket(lines.pop(0)))
+        self.assertEqual(cancel.waited, [1.0, 2.0, 1.0, 2.0])
+
+
 class TheRoomOnTwitch(_Room):
     def setUp(self):
         super().setUp()
@@ -519,6 +558,49 @@ class TheRoomOnYouTube(_Room):
         self.clock.now += 5
         self.tick()
         self.assertEqual(self.shown(), ["c"])
+
+    def test_a_new_ticket_brings_nothing_twice_and_no_lag(self):
+        """After a failed call the first answer comes again. Its lines that are
+        here already stay out, and their age is not how long a line takes."""
+        wall = 5000.0
+        self.room._take(("youtube", wall, self.clock.now,
+                         (self.said("a", wall - 100), self.said("b", wall - 50)), True, True))
+        self.tick()
+        self.room._take(("youtube", wall, self.clock.now,
+                         (self.said("a", wall - 100), self.said("b", wall - 50),
+                          self.said("c", wall - 20)), False, True))
+        self.tick()
+        self.assertEqual(self.shown(), ["a", "b", "c"])
+        self.assertEqual(list(self.room._lags), [])
+
+    def test_only_so_many_ids_are_remembered(self):
+        for number in range(chat.KEEP_WHILE_HELD + 5):
+            self.room._known(str(number))
+        self.assertEqual(len(self.room._seen), chat.KEEP_WHILE_HELD)
+
+    def test_the_reader_says_which_answers_follow_a_new_ticket(self):
+        inbox = []
+        reader = chat._YouTubeReader(None, Config(raw={}), "abcdefghijk", inbox)
+        answers = [youtubechat.Batch((), "t1", 0), ValueError("no"),
+                   youtubechat.Batch((), "t2", 0), youtubechat.Batch((), "t3", 0)]
+
+        def ask(*_args):
+            answer = answers.pop(0)
+            if not answers:
+                reader.cancel()
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(chat, "Budget"), \
+                mock.patch.object(reader, "_room", return_value=True), \
+                mock.patch.object(reader, "_wait", return_value=True), \
+                mock.patch.object(youtubechat, "first_ticket", return_value="t0"), \
+                mock.patch.object(youtubechat, "ask", side_effect=ask):
+            reader.work()
+        said = [one for one in inbox if one[0] == "youtube"]
+        self.assertEqual([(one[4], one[5]) for one in said],
+                         [(True, True), (False, True), (False, False)])
 
     def test_the_end_is_said(self):
         self.room._take(("ended", "the chat has ended"))
@@ -775,6 +857,140 @@ class WhereItShows(unittest.TestCase):
         db = scratch_db(self)
         db.set_state(chat.BACKDROP_STATE, "dark")
         self.assertEqual(self.make(db).overBackdrop, chat.BACKDROP_DEFAULT)
+
+
+class ReadersAndTheirInboxes(unittest.TestCase):
+    def make(self):
+        room = chat.ChatRoom(Config(raw={}))
+        self.addCleanup(room.shutdown)
+        return room
+
+    def test_a_reader_let_go_cannot_add_to_the_next_chat(self):
+        room = self.make()
+        with mock.patch.object(chat._TwitchReader, "start"):
+            room.follow({"key": "twitch:alpha", "login": "alpha", "live": True})
+            room.setShown(True)
+            old = room._reader._inbox
+            room.follow({"key": "twitch:beta", "login": "beta", "live": True})
+        self.assertIsNot(room._reader._inbox, old)
+        old.append(twitchchat.parse_line(privmsg("from the other channel")))
+        room._on_tick()
+        self.assertEqual(room.model.count, 0)
+
+    def test_an_ended_reader_is_deleted_once_nothing_refers_to_it(self):
+        room = self.make()
+        with mock.patch.object(chat._TwitchReader, "work", lambda _self: None):
+            room.follow({"key": "twitch:alpha", "login": "alpha", "live": True})
+            room.setShown(True)
+            reader = room._reader
+            self.assertTrue(reader.wait(5000))
+        _app.processEvents()
+        _app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        self.assertTrue(shiboken6.isValid(reader), "still the room's reader")
+        room.setShown(False)
+        _app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        self.assertFalse(shiboken6.isValid(reader))
+        self.assertEqual(room._readers, [])
+        room.shutdown()
+
+
+class StoppingWhatWaits(unittest.TestCase):
+    """Threads that sleep until there is something to do are woken to stop."""
+
+    def stops(self, worker):
+        blocked = threading.Event()
+        queue_ = getattr(worker, "_wanted", None) or worker._wants
+        get = queue_.get
+
+        def watched(*args, **kwargs):
+            self.assertEqual((args, kwargs), ((), {}), "asleep, not looking again and again")
+            blocked.set()
+            return get()
+
+        queue_.get = watched
+        worker.start()
+        self.addCleanup(worker.wait, 5000)
+        self.addCleanup(worker.cancel)
+        self.assertTrue(blocked.wait(5))
+        worker.cancel()
+        self.assertTrue(worker.wait(2000))
+
+    def test_the_emote_fetcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.stops(chat._EmoteFetcher(Config(raw={}), Path(directory)))
+
+    def test_the_replay_reader(self):
+        with mock.patch.object(chat, "Budget"):
+            self.stops(chat._ReplayReader(None, Config(raw={}), "abcdefghijk", []))
+
+
+class EmotesThatDoNotCome(_Room):
+    def setUp(self):
+        super().setUp()
+        with mock.patch.object(chat.ChatRoom, "_start_reader"):
+            self.room.follow({"key": "twitch:alpha", "login": "alpha", "live": True})
+
+    def test_one_that_failed_is_its_text_at_once_and_tried_again_next_time(self):
+        self.room._take(twitchchat.parse_line(privmsg("Kappa", emotes="25:0-4")))
+        url = self.asked[0]
+        self.room._on_emote_failed(url)
+        self.tick()
+        self.assertEqual(self.room.model.rows[0]["pieces"], [{"text": "Kappa"}])
+        with mock.patch.object(chat.ChatRoom, "_start_reader"):
+            self.room.follow({"key": "twitch:beta", "login": "beta", "live": True})
+        self.assertNotIn(url, self.room._emotes)
+
+    def fetched(self, directory, get_bytes):
+        fetcher = chat._EmoteFetcher(Config(raw={}), Path(directory))
+        heard = []
+        fetcher.failed.connect(lambda url: heard.append(("failed", url)))
+        fetcher.ready.connect(lambda url, file_url, *_: heard.append(("ready", file_url)))
+        fetcher._one(mock.Mock(get_bytes=get_bytes), "https://emote/1")
+        return heard
+
+    def test_the_fetcher_says_so(self):
+        with tempfile.TemporaryDirectory() as directory:
+            heard = self.fetched(directory, mock.Mock(side_effect=net.HttpError(404, "gone")))
+        self.assertEqual(heard, [("failed", "https://emote/1")])
+
+    def test_half_a_picture_left_behind_is_fetched_again(self):
+        stem = chat.hashlib.sha1(b"https://emote/1").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / (stem + ".gif.part")).write_bytes(b"GIF8")
+            get_bytes = mock.Mock(return_value=b"GIF89a")
+            heard = self.fetched(directory, get_bytes)
+        get_bytes.assert_called_once()
+        self.assertTrue(heard[0][1].endswith(stem + ".gif"), heard)
+
+
+class AskingForEmoteSets(unittest.TestCase):
+    def ask(self, answer, granted=6):
+        budget = mock.Mock()
+        budget.return_value.allowance.return_value.granted = granted
+        worker = chat._EmoteSets(None, Config(raw={}), "99")
+        heard = []
+        worker.found.connect(lambda *said: heard.append(said))
+        with mock.patch.object(chat, "Budget", budget), \
+                mock.patch.object(chat.net, "Fetcher") as fetcher:
+            fetcher.return_value.get_bytes.side_effect = answer
+            worker.work()
+        room = chat.ChatRoom(Config(raw={}))
+        self.addCleanup(room.shutdown)
+        room._on_sets(*heard[0])
+        return room
+
+    def test_whole_answers_are_kept_and_a_404_is_an_answer(self):
+        def missing(_url):
+            raise net.HttpError(404, "no such channel")
+
+        self.assertIn("99", self.ask(missing)._sets)
+
+    def test_a_failure_or_a_refusal_by_the_budget_is_not_kept(self):
+        def broken(_url):
+            raise OSError("down")
+
+        self.assertNotIn("99", self.ask(broken)._sets)
+        self.assertNotIn("99", self.ask(lambda _url: b"{}", granted=2)._sets)
 
 
 class Colours(unittest.TestCase):

@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..net import Fetcher
+from .innertube import get_path, text_of, web_context
 
 ORIGIN = "https://www.youtube.com"
 ENDPOINT = ORIGIN + "/youtubei/v1/next?prettyPrint=false"
@@ -101,9 +102,7 @@ def headers(profile_path: str | None) -> dict[str, str]:
 
 
 def _ask(fetcher: Fetcher, body: dict, sent_headers: dict[str, str] | None) -> dict:
-    body = dict(body, context={"client": {"clientName": "WEB",
-                                          "clientVersion": client_version(),
-                                          "hl": "en", "gl": "US"}})
+    body = dict(body, context=web_context(client_version()))
     return fetcher.post_json(ENDPOINT, body, sent_headers)
 
 
@@ -120,31 +119,6 @@ def chip(fetcher: Fetcher, token: str, sent_headers: dict[str, str] | None = Non
 
 
 # ---- reading the answers ------------------------------------------------------
-
-def _get(found, *path):
-    for step in path:
-        if isinstance(step, int):
-            if not isinstance(found, list) or not -len(found) <= step < len(found):
-                return None
-        elif not isinstance(found, dict):
-            return None
-        found = found[step] if isinstance(step, int) else found.get(step)
-    return found
-
-
-def _text(found) -> str:
-    """A piece of text in any of the three ways YouTube writes one."""
-    if isinstance(found, str):
-        return found
-    if not isinstance(found, dict):
-        return ""
-    if "content" in found:
-        return str(found["content"] or "")
-    if "simpleText" in found:
-        return str(found["simpleText"] or "")
-    return "".join(str(run.get("text") or "") for run in found.get("runs") or []
-                   if isinstance(run, dict))
-
 
 def _lockups(found, out: list) -> list:
     """Every video lockup inside a part of an answer, in order. A shelf of
@@ -167,25 +141,25 @@ def card_of_lockup(lockup: dict) -> Card | None:
     if not isinstance(lockup, dict) or lockup.get("contentType") != "LOCKUP_CONTENT_TYPE_VIDEO":
         return None
     video_id = str(lockup.get("contentId") or "")
-    meta = _get(lockup, "metadata", "lockupMetadataViewModel") or {}
-    title = _text(meta.get("title"))
+    meta = get_path(lockup, "metadata", "lockupMetadataViewModel") or {}
+    title = text_of(meta.get("title"))
     if not video_id or not title:
         return None
-    rows = _get(meta, "metadata", "contentMetadataViewModel", "metadataRows") or []
-    lines = [[_text(part.get("text")) for part in (row.get("metadataParts") or [])
+    rows = get_path(meta, "metadata", "contentMetadataViewModel", "metadataRows") or []
+    lines = [[text_of(part.get("text")) for part in (row.get("metadataParts") or [])
               if isinstance(part, dict)]
              for row in rows if isinstance(row, dict)]
     channel = (lines[0][0] if lines and lines[0] else "").strip()
     facts = lines[1] if len(lines) > 1 else []
-    sources = _get(lockup, "contentImage", "thumbnailViewModel", "image", "sources") or []
-    picture = str(_get(sources, -1, "url") or "")
+    sources = get_path(lockup, "contentImage", "thumbnailViewModel", "image", "sources") or []
+    picture = str(get_path(sources, -1, "url") or "")
     duration = ""
-    for overlay in _get(lockup, "contentImage", "thumbnailViewModel", "overlays") or []:
-        for badge in _get(overlay, "thumbnailBottomOverlayViewModel", "badges") or []:
-            words = str(_get(badge, "thumbnailBadgeViewModel", "text") or "")
+    for overlay in get_path(lockup, "contentImage", "thumbnailViewModel", "overlays") or []:
+        for badge in get_path(overlay, "thumbnailBottomOverlayViewModel", "badges") or []:
+            words = str(get_path(badge, "thumbnailBadgeViewModel", "text") or "")
             if words:
                 duration = words
-    channel_id = str(_get(meta, "image", "decoratedAvatarViewModel", "rendererContext",
+    channel_id = str(get_path(meta, "image", "decoratedAvatarViewModel", "rendererContext",
                           "commandContext", "onTap", "innertubeCommand", "browseEndpoint",
                           "browseId") or "")
     return Card(video_id=video_id, title=title, channel=channel,
@@ -195,21 +169,21 @@ def card_of_lockup(lockup: dict) -> Card | None:
 
 
 def card_of_mix_row(row: dict) -> Card | None:
-    found = _get(row, "playlistPanelVideoRenderer")
+    found = get_path(row, "playlistPanelVideoRenderer")
     if not isinstance(found, dict):
         return None
     video_id = str(found.get("videoId") or "")
-    title = _text(found.get("title"))
+    title = text_of(found.get("title"))
     if not video_id or not title:
         return None
-    thumbnails = _get(found, "thumbnail", "thumbnails") or []
-    channel_id = str(_get(found, "longBylineText", "runs", 0, "navigationEndpoint",
+    thumbnails = get_path(found, "thumbnail", "thumbnails") or []
+    channel_id = str(get_path(found, "longBylineText", "runs", 0, "navigationEndpoint",
                           "browseEndpoint", "browseId") or "")
     return Card(video_id=video_id, title=title,
-                channel=_text(found.get("longBylineText") or found.get("shortBylineText")),
+                channel=text_of(found.get("longBylineText") or found.get("shortBylineText")),
                 channel_id=channel_id if channel_id.startswith("UC") else "",
-                duration=_text(found.get("lengthText")),
-                picture=str(_get(thumbnails, -1, "url") or ""))
+                duration=text_of(found.get("lengthText")),
+                picture=str(get_path(thumbnails, -1, "url") or ""))
 
 
 def _cards(lockups: list, leave_out: str = "") -> list[Card]:
@@ -225,16 +199,16 @@ def _cards(lockups: list, leave_out: str = "") -> list[Card]:
 def parse_beside(answer: dict, video_id: str = "") -> Answer:
     """The answer to the first call: mix, chips and All. The video itself is
     left out of every list, since it is the one already playing."""
-    results = _get(answer, "contents", "twoColumnWatchNextResults")
+    results = get_path(answer, "contents", "twoColumnWatchNextResults")
     if not isinstance(results, dict):
         raise WatchNextError("an answer with no watch page in it")
-    side = _get(results, "secondaryResults", "secondaryResults", "results") or []
+    side = get_path(results, "secondaryResults", "secondaryResults", "results") or []
     chips = [Chip(MIX)]
     for entry in side:
-        for found in _get(entry, "relatedChipCloudRenderer", "content", "chipCloudRenderer",
+        for found in get_path(entry, "relatedChipCloudRenderer", "content", "chipCloudRenderer",
                           "chips") or []:
-            label = _text(_get(found, "chipCloudChipRenderer", "text"))
-            token = str(_get(found, "chipCloudChipRenderer", "navigationEndpoint",
+            label = text_of(get_path(found, "chipCloudChipRenderer", "text"))
+            token = str(get_path(found, "chipCloudChipRenderer", "navigationEndpoint",
                              "continuationCommand", "token") or "")
             # All is answered by this very call. Any other chip without a
             # token is one nothing could be asked about.
@@ -246,7 +220,7 @@ def parse_beside(answer: dict, video_id: str = "") -> Answer:
         chips.append(Chip(ALL))
     mix = []
     seen = {video_id}
-    for row in _get(results, "playlist", "playlist", "contents") or []:
+    for row in get_path(results, "playlist", "playlist", "contents") or []:
         card = card_of_mix_row(row)
         if card is not None and card.video_id not in seen:
             seen.add(card.video_id)
@@ -263,5 +237,5 @@ def parse_chip(answer: dict) -> list[Card]:
     found = []
     for action in actions:
         for key in ("reloadContinuationItemsCommand", "appendContinuationItemsAction"):
-            _lockups(_get(action, key, "continuationItems") or [], found)
+            _lockups(get_path(action, key, "continuationItems") or [], found)
     return _cards(found)

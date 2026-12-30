@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..net import Fetcher
+from .innertube import get_path, text_of, web_context
 
 ORIGIN = "https://www.youtube.com"
 NEXT = ORIGIN + "/youtubei/v1/next?prettyPrint=false"
@@ -101,24 +102,6 @@ class ReplayBatch:
     ticket: str
 
 
-def _context(client_version: str) -> dict:
-    return {"client": {"clientName": "WEB", "clientVersion": client_version,
-                       "hl": "en", "gl": "US"}}
-
-
-def _get(found, *path):
-    for step in path:
-        if isinstance(step, int):
-            if not isinstance(found, list) or not -len(found) <= step < len(found):
-                return None
-            found = found[step]
-        else:
-            if not isinstance(found, dict):
-                return None
-            found = found.get(step)
-    return found
-
-
 def _first_value(found) -> dict:
     """The one value of a single-keyed object, which is how YouTube wraps
     every kind of ticket and every kind of item."""
@@ -131,9 +114,9 @@ def _first_value(found) -> dict:
 
 def ticket_of(next_answer: dict) -> str:
     """The ticket the watch page starts its chat with, or NoChat."""
-    chat = _get(next_answer, "contents", "twoColumnWatchNextResults", "conversationBar",
+    chat = get_path(next_answer, "contents", "twoColumnWatchNextResults", "conversationBar",
                 "liveChatRenderer")
-    ticket = _get(_first_value(_get(chat, "continuations", 0)), "continuation")
+    ticket = get_path(_first_value(get_path(chat, "continuations", 0)), "continuation")
     if not isinstance(ticket, str) or not ticket:
         raise NoChat("this video has no chat")
     return ticket
@@ -141,16 +124,7 @@ def ticket_of(next_answer: dict) -> str:
 
 def first_ticket(fetcher: Fetcher, video_id: str, client_version: str) -> str:
     return ticket_of(fetcher.post_json(NEXT, {"videoId": video_id,
-                                              "context": _context(client_version)}))
-
-
-def _text(found) -> str:
-    if not isinstance(found, dict):
-        return ""
-    if isinstance(found.get("simpleText"), str):
-        return found["simpleText"]
-    return "".join(str(run.get("text") or "") for run in found.get("runs") or []
-                   if isinstance(run, dict))
+                                              "context": web_context(client_version)}))
 
 
 def words_of(message) -> tuple[tuple[str, Emoji | None], ...]:
@@ -165,8 +139,8 @@ def words_of(message) -> tuple[tuple[str, Emoji | None], ...]:
             emoji = run["emoji"] or {}
             shortcuts = emoji.get("shortcuts") or []
             name = str(shortcuts[0] if shortcuts else emoji.get("emojiId") or "")
-            thumbnails = _get(emoji, "image", "thumbnails") or []
-            url = str(_get(thumbnails, -1, "url") or "")
+            thumbnails = get_path(emoji, "image", "thumbnails") or []
+            url = str(get_path(thumbnails, -1, "url") or "")
             if name:
                 out.append((name, Emoji(name, url) if url else None))
             continue
@@ -179,8 +153,8 @@ def words_of(message) -> tuple[tuple[str, Emoji | None], ...]:
 def roles_of(badges) -> tuple[str, ...]:
     out: list[str] = []
     for badge in badges or []:
-        found = _get(badge, "liveChatAuthorBadgeRenderer") or {}
-        icon = _get(found, "icon", "iconType")
+        found = get_path(badge, "liveChatAuthorBadgeRenderer") or {}
+        icon = get_path(found, "icon", "iconType")
         if icon == "OWNER":
             out.append("broadcaster")
         elif icon == "MODERATOR":
@@ -204,34 +178,34 @@ def said_of(wrapped: dict) -> Said | None:
         if not isinstance(item, dict):
             continue
         common = (str(item.get("id") or ""), str(item.get("authorExternalChannelId") or ""),
-                  _text(item.get("authorName")).lstrip("@").strip() or "?",
+                  text_of(item.get("authorName")).lstrip("@").strip() or "?",
                   roles_of(item.get("authorBadges")))
         if kind == "liveChatTextMessageRenderer":
             words = words_of(item.get("message"))
             return Said(*common, words, _posted(item)) if words else None
         if kind == "liveChatPaidMessageRenderer":
             return Said(*common, words_of(item.get("message")), _posted(item), "paid",
-                        _text(item.get("purchaseAmountText")))
+                        text_of(item.get("purchaseAmountText")))
         if kind == "liveChatPaidStickerRenderer":
-            sticker = str(_get(item, "sticker", "thumbnails", -1, "url") or "")
+            sticker = str(get_path(item, "sticker", "thumbnails", -1, "url") or "")
             if sticker.startswith("//"):
                 sticker = "https:" + sticker
             return Said(*common, (), _posted(item), "paid",
-                        _text(item.get("purchaseAmountText")), sticker=sticker)
+                        text_of(item.get("purchaseAmountText")), sticker=sticker)
         if kind == "liveChatMembershipItemRenderer":
             # A new member says "Welcome to ..."; a milestone says how long,
             # with whatever the member wrote.
-            header = (_text(item.get("headerPrimaryText"))
-                      or _text(item.get("headerSubtext")) or "New member")
+            header = (text_of(item.get("headerPrimaryText"))
+                      or text_of(item.get("headerSubtext")) or "New member")
             return Said(*common, words_of(item.get("message")), _posted(item), "notice",
                         header=header)
         if kind == "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer":
-            head = _get(item, "header", "liveChatSponsorshipsHeaderRenderer") or {}
-            author = _text(head.get("authorName")).lstrip("@").strip() or "?"
+            head = get_path(item, "header", "liveChatSponsorshipsHeaderRenderer") or {}
+            author = text_of(head.get("authorName")).lstrip("@").strip() or "?"
             return Said(common[0], common[1], author, roles_of(head.get("authorBadges")), (),
-                        _posted(item), "notice", header=_text(head.get("primaryText")))
+                        _posted(item), "notice", header=text_of(head.get("primaryText")))
         if kind == "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer":
-            return Said(*common, (), _posted(item), "notice", header=_text(item.get("message")))
+            return Said(*common, (), _posted(item), "notice", header=text_of(item.get("message")))
         return None
     return None
 
@@ -243,7 +217,7 @@ def _events_of(actions) -> list[Said | Removed]:
         if not isinstance(action, dict):
             continue
         if "addChatItemAction" in action:
-            found = said_of(_get(action, "addChatItemAction", "item"))
+            found = said_of(get_path(action, "addChatItemAction", "item"))
             if found is not None:
                 events.append(found)
         elif "replaceChatItemAction" in action:
@@ -267,11 +241,11 @@ def parse(answer: dict) -> Batch:
     """One answer of get_live_chat: what it carries, the next ticket and how
     long to wait before asking with it. NoChat once there is no next ticket,
     which is how YouTube says the broadcast and its chat are over."""
-    chat = _get(answer, "continuationContents", "liveChatContinuation")
+    chat = get_path(answer, "continuationContents", "liveChatContinuation")
     if not isinstance(chat, dict):
         raise NoChat("the chat has ended")
     events = _events_of(chat.get("actions"))
-    following = _first_value(_get(chat, "continuations", 0))
+    following = _first_value(get_path(chat, "continuations", 0))
     ticket = following.get("continuation")
     if not isinstance(ticket, str) or not ticket:
         raise NoChat("the chat has ended")
@@ -284,19 +258,19 @@ def parse(answer: dict) -> Batch:
 
 def ask(fetcher: Fetcher, ticket: str, client_version: str) -> Batch:
     return parse(fetcher.post_json(LIVE, {"continuation": ticket,
-                                          "context": _context(client_version)}))
+                                          "context": web_context(client_version)}))
 
 
 def parse_replay(answer: dict) -> ReplayBatch:
     """One answer of get_live_chat_replay. The ticket to carry on with is the
     replay's own; the one beside it is for a seek, which any ticket does as
     well when asked with the new point."""
-    chat = _get(answer, "continuationContents", "liveChatContinuation")
+    chat = get_path(answer, "continuationContents", "liveChatContinuation")
     if not isinstance(chat, dict):
         raise NoChat("this video has no chat replay")
     events: list[tuple[int, Said | Removed]] = []
     for action in chat.get("actions") or []:
-        replayed = _get(action, "replayChatItemAction")
+        replayed = get_path(action, "replayChatItemAction")
         if not isinstance(replayed, dict):
             continue
         try:
@@ -306,7 +280,7 @@ def parse_replay(answer: dict) -> ReplayBatch:
         events.extend((at, one) for one in _events_of(replayed.get("actions")))
     ticket = ""
     for wrapped in chat.get("continuations") or []:
-        found = _get(wrapped, "liveChatReplayContinuationData", "continuation")
+        found = get_path(wrapped, "liveChatReplayContinuationData", "continuation")
         if isinstance(found, str) and found:
             ticket = found
             break
@@ -316,5 +290,5 @@ def parse_replay(answer: dict) -> ReplayBatch:
 def ask_replay(fetcher: Fetcher, ticket: str, client_version: str, at_ms: int) -> ReplayBatch:
     """The replay's lines from this moment of the video on."""
     return parse_replay(fetcher.post_json(REPLAY, {
-        "continuation": ticket, "context": _context(client_version),
+        "continuation": ticket, "context": web_context(client_version),
         "currentPlayerState": {"playerOffsetMs": str(max(0, int(at_ms)))}}))

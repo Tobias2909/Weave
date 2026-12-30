@@ -249,15 +249,21 @@ class _EmoteFetcher(Worker):
     """Fetches emotes onto the disk, a few at a time, as they are asked for."""
 
     ready = Signal(str, str, bool, float)
+    failed = Signal(str)
 
     def __init__(self, cfg: Config, directory: Path, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._cfg = cfg
         self._directory = directory
-        self._wanted: queue.Queue[str] = queue.Queue()
+        # None says stop: the thread sleeps on this and nothing else.
+        self._wanted: queue.Queue[str | None] = queue.Queue()
 
     def want(self, url: str) -> None:
         self._wanted.put(url)
+
+    def cancel(self) -> None:
+        super().cancel()
+        self._wanted.put(None)
 
     def _prune(self) -> None:
         cutoff = time.time() - EMOTE_KEEP_S
@@ -269,16 +275,24 @@ class _EmoteFetcher(Worker):
                 pass
 
     def _one(self, fetcher: net.Fetcher, url: str) -> None:
+        # Whatever goes wrong is said, or every line with this emote would
+        # wait for it. The pool would otherwise swallow the exception.
+        try:
+            self._fetch(fetcher, url)
+        except net.Cancelled:
+            return
+        except Exception as exc:
+            trace.mark("emote_failed", url=url, why=f"{type(exc).__name__}: {exc}")
+            if not self.cancelled:
+                self.failed.emit(url)
+
+    def _fetch(self, fetcher: net.Fetcher, url: str) -> None:
         stem = hashlib.sha1(url.encode()).hexdigest()
-        found = next(iter(self._directory.glob(stem + ".*")), None)
+        # A .part left behind is half a picture.
+        found = next((path for path in self._directory.glob(stem + ".*")
+                      if path.suffix != ".part"), None)
         if found is None:
-            try:
-                body = fetcher.get_bytes(url)
-            except net.Cancelled:
-                return
-            except Exception as exc:
-                trace.mark("emote_failed", url=url, why=f"{type(exc).__name__}: {exc}")
-                return
+            body = fetcher.get_bytes(url)
             found = self._directory / (stem + _sniffed(body))
             partial = found.with_suffix(found.suffix + ".part")
             partial.write_bytes(body)
@@ -297,10 +311,9 @@ class _EmoteFetcher(Worker):
         pool = concurrent.futures.ThreadPoolExecutor(4)
         try:
             while not self.cancelled:
-                try:
-                    url = self._wanted.get(timeout=0.3)
-                except queue.Empty:
-                    continue
+                url = self._wanted.get()
+                if url is None:
+                    break
                 pool.submit(self._one, fetcher, url)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
@@ -323,9 +336,10 @@ class _TwitchReader(Worker):
 
 class _EmoteSets(Worker):
     """Asks 7TV, BetterTTV and FrankerFaceZ for the emotes of one channel and
-    their global ones. A service that does not answer costs only its own."""
+    their global ones. A service that does not answer costs only its own.
+    The answer says whether every set was heard from."""
 
-    found = Signal(str, dict)
+    found = Signal(str, dict, bool)
 
     def __init__(self, db, cfg: Config, room: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -339,6 +353,7 @@ class _EmoteSets(Worker):
         wanted += [(url.format(room=self.room), read) for url, read in twitchchat.CHANNEL_SETS]
         granted = budget.allowance(EMOTES, len(wanted)).granted
         found = twitchchat.EmoteSet()
+        complete = granted == len(wanted)
         fetcher = net.Fetcher(net.Throttle(3, 0.0), timeout=NET_TIMEOUT_S, attempts=1,
                               cancel=self._cancel)
         try:
@@ -352,11 +367,13 @@ class _EmoteSets(Worker):
                     # A channel with no emotes on a service is a 404, which
                     # is an answer and no failure.
                     if not (isinstance(exc, net.HttpError) and exc.status == 404):
+                        complete = False
                         budget.spend(EMOTES, count=0, refused=1)
                         trace.mark("emote_set_failed", url=url, why=f"{type(exc).__name__}")
         finally:
             fetcher.close()
-        self.found.emit(self.room, {name: emote.url for name, emote in found.by_name.items()})
+        self.found.emit(self.room, {name: emote.url for name, emote in found.by_name.items()},
+                        complete)
 
 
 class _YouTubeAsker(Worker):
@@ -404,6 +421,9 @@ class _YouTubeReader(_YouTubeAsker):
                 if not self._room(budget):
                     return
                 budget.spend(CHAT)
+                # The answer to a ticket from the watch page is what was said
+                # before now, however long ago.
+                fresh = not ticket
                 try:
                     if not ticket:
                         ticket = youtubechat.first_ticket(fetcher, self.video_id, version)
@@ -427,7 +447,8 @@ class _YouTubeReader(_YouTubeAsker):
                     retry = min(LONGEST_RETRY_S, retry * 2)
                     continue
                 retry = RETRY_S
-                self._inbox.append(("youtube", time.time(), time.monotonic(), batch.events, first))
+                self._inbox.append(("youtube", time.time(), time.monotonic(), batch.events, first,
+                                    fresh))
                 first = False
                 ticket = batch.ticket
                 if not self._wait(batch.wait_ms / 1000.0):
@@ -446,23 +467,27 @@ class _ReplayReader(_YouTubeAsker):
     def __init__(self, db, cfg: Config, video_id: str, inbox: collections.deque,
                  parent: QObject | None = None) -> None:
         super().__init__(db, cfg, video_id, inbox, parent)
-        self._wants: queue.Queue[tuple[int, int, str]] = queue.Queue()
+        # None says stop.
+        self._wants: queue.Queue[tuple[int, int, str] | None] = queue.Queue()
 
     def want(self, round_: int, at_ms: int, ticket: str = "") -> None:
         """The lines from `at_ms` on, carrying on from `ticket` when there is
         one. `round_` is handed back, so an answer for a place left is known."""
         self._wants.put((round_, at_ms, ticket))
 
+    def cancel(self) -> None:
+        super().cancel()
+        self._wants.put(None)
+
     def _newest(self) -> tuple[int, int, str] | None:
-        try:
-            wanted = self._wants.get(timeout=0.3)
-        except queue.Empty:
-            return None
-        while True:
+        """Sleeps until something is wanted; None once told to stop."""
+        wanted = self._wants.get()
+        while wanted is not None:
             try:
                 wanted = self._wants.get_nowait()
             except queue.Empty:
-                return wanted
+                break
+        return wanted
 
     def work(self) -> None:
         budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
@@ -475,7 +500,7 @@ class _ReplayReader(_YouTubeAsker):
             while not self.cancelled:
                 wanted = self._newest()
                 if wanted is None:
-                    continue
+                    return
                 round_, at_ms, ticket = wanted
                 if not self._room(budget):
                     return
@@ -550,13 +575,16 @@ class ChatRoom(QObject):
         self._pending: list[tuple[float, int, dict, tuple[str, ...]]] = []
         self._order = itertools.count()
         self._lags: collections.deque[float] = collections.deque(maxlen=LAG_ANSWERS)
+        # The ids of the YouTube lines last taken, oldest first: a new ticket
+        # is answered with lines that are already here.
+        self._seen: collections.OrderedDict[str, None] = collections.OrderedDict()
         # The extra emotes of the Twitch channel, by word, once they are known.
         self._extra: dict[str, twitchchat.Emote] = {}
         self._room = ""
         self._sets: dict[str, dict[str, str]] = {}
-        # Every emote asked for: its file, whether it moves and its shape, or
-        # None while it is on its way.
-        self._emotes: dict[str, tuple[str, bool, float] | None] = {}
+        # Every emote asked for: its file, whether it moves and its shape,
+        # None while it is on its way, or False when it could not be fetched.
+        self._emotes: dict[str, tuple[str, bool, float] | bool | None] = {}
         self._fetcher: _EmoteFetcher | None = None
         self._tick = QTimer(self)
         self._tick.setInterval(TICK_MS)
@@ -684,8 +712,13 @@ class ChatRoom(QObject):
         self._kind, self._source = kind, source
         self._model.clear()
         self._pending.clear()
-        self._inbox.clear()
+        # A new one rather than cleared: a reader told to stop may still be
+        # about to add to the old.
+        self._inbox = collections.deque()
         self._lags.clear()
+        self._seen.clear()
+        # Another opening is another try for what could not be fetched.
+        self._emotes = {url: one for url, one in self._emotes.items() if one is not False}
         self._extra = {}
         self._room = ""
         self._unseen = 0
@@ -787,7 +820,8 @@ class ChatRoom(QObject):
             self._tick.start()
 
     def _start_reader(self) -> None:
-        self._inbox.clear()
+        # Each reader has its own, so nothing a stopped one still adds is read.
+        self._inbox = collections.deque()
         if self._kind == "twitch":
             reader: Worker = _TwitchReader(self._source, self._inbox, self)
             self._set_status("Joining the chat")
@@ -807,9 +841,18 @@ class ChatRoom(QObject):
         if self._reader is not None:
             self._reader.cancel()
             self._reader = None
+            self._sweep()
 
     def _sweep(self) -> None:
-        self._readers = [one for one in self._readers if one.isRunning()]
+        """Delete the readers that have ended and are not referred to any
+        more. The one still in use stays, ended or not."""
+        kept = []
+        for one in self._readers:
+            if one is self._reader or not one.isFinished():
+                kept.append(one)
+            else:
+                one.deleteLater()
+        self._readers = kept
 
     def _set_status(self, words: str) -> None:
         if words != self._status:
@@ -869,9 +912,22 @@ class ChatRoom(QObject):
         self._model.remove_where(test)
         self._pending = [one for one in self._pending if not test(one[2])]
 
-    def _take_youtube(self, wall: float, mono: float, events, first: bool) -> None:
+    def _known(self, key: str) -> bool:
+        """Whether this line was taken before, remembering it if it was not."""
+        if not key:
+            return False
+        if key in self._seen:
+            return True
+        self._seen[key] = None
+        if len(self._seen) > KEEP_WHILE_HELD:
+            self._seen.popitem(last=False)
+        return False
+
+    def _take_youtube(self, wall: float, mono: float, events, first: bool,
+                      fresh: bool = False) -> None:
         saids = [one for one in events if isinstance(one, youtubechat.Said)]
-        if saids and not first:
+        # The age of what a new ticket brings is not how long a line takes.
+        if saids and not first and not fresh:
             # How long the slowest line of this answer took to get here, the
             # longest of the last few of which every line is held behind its
             # posting, so they come out at the pace they were written.
@@ -883,6 +939,8 @@ class ChatRoom(QObject):
                     self._drop(lambda row, key=one.id: row["key"] == key)
                 else:
                     self._drop(lambda row, who=one.channel_id: row["who"] == who)
+                continue
+            if self._known(one.id):
                 continue
             due = mono if first else mono + (one.posted_us / 1e6 - wall) + delay
             self._hold(self._youtube_row(one), due)
@@ -923,8 +981,10 @@ class ChatRoom(QObject):
         self._readers.append(reader)
         reader.start()
 
-    def _on_sets(self, room: str, found: dict) -> None:
-        self._sets[room] = dict(found)
+    def _on_sets(self, room: str, found: dict, complete: bool) -> None:
+        # Kept only when whole, so the next opening asks for what is missing.
+        if complete:
+            self._sets[room] = dict(found)
         if room == self._room:
             self._extra = {name: twitchchat.Emote(name, url) for name, url in found.items()}
         trace.mark("emote_sets", room=room, emotes=len(found))
@@ -976,11 +1036,15 @@ class ChatRoom(QObject):
         if self._fetcher is None:
             self._fetcher = _EmoteFetcher(self._cfg, EMOTE_DIR, self)
             self._fetcher.ready.connect(self._on_emote)
+            self._fetcher.failed.connect(self._on_emote_failed)
             self._fetcher.start()
         self._fetcher.want(url)
 
     def _on_emote(self, url: str, file_url: str, moves: bool, ratio: float) -> None:
         self._emotes[url] = (file_url, moves, ratio)
+
+    def _on_emote_failed(self, url: str) -> None:
+        self._emotes[url] = False
 
     def _release(self, now: float | None = None) -> None:
         """Let out every line whose moment has come: on the clock, or for a
@@ -1012,10 +1076,10 @@ class ChatRoom(QObject):
         its picture, from the disk where it has come."""
         pieces = []
         for word, url in row.pop("words"):
-            if not url:
+            known = self._emotes.get(url) if url else False
+            if known is False:
                 pieces.append({"text": word})
                 continue
-            known = self._emotes.get(url)
             if known is None:
                 pieces.append({"text": word, "picture": url, "moves": False, "ratio": 1.0})
             else:
@@ -1035,5 +1099,6 @@ class ChatRoom(QObject):
         for one in running:
             one.cancel()
         for one in running:
-            if one.isRunning():
-                one.wait(5000)
+            # Returns at once for one that has ended. Not asked first whether
+            # it runs, which is already no while a thread is still ending.
+            one.wait(5000)
