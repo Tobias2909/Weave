@@ -32,6 +32,9 @@ class Worker(QThread):
     need is here, once, so a new worker cannot forget it.
     """
 
+    # What it was asked for, for whoever has to tell two of a kind apart.
+    about: object = None
+
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._cancel = threading.Event()

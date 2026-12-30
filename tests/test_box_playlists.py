@@ -86,7 +86,7 @@ def bridge_for(test):
     bridge._making_playlist = ""
     bridge._making_rows = []
     bridge._box_after_read = ""
-    bridge._playlist_items = None
+    bridge._playlist_items = {}
     bridge._launch = Launched()
     for name in ("playlistsChanged",):
         setattr(bridge, name, mock.Mock())

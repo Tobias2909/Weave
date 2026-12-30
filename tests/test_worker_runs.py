@@ -1404,14 +1404,16 @@ class WorkerRuns(unittest.TestCase):
                    "_channel_members", "_channel_lists", "_now_side", "_now_detail",
                    "_artist_music", "_artist_open", "_stream_check", "_music_history",
                    "_members_check", "_listen_reporter", "_link_facts", "_link_target",
-                   "_playlist_maker", "_companion_fetch", "_watch_detail")
+                   "_playlist_maker", "_companion_fetch", "_watch_detail", "_reporter")
 
         def make(held: str):
             bridge = Bridge.__new__(Bridge)
             for name in holders:
                 setattr(bridge, name, None)
+            # Playlists are read beside one another, so there may be several.
+            bridge._playlist_items = {}
             worker = object()
-            setattr(bridge, held, worker)
+            setattr(bridge, held, {"PL1": worker} if held == "_playlist_items" else worker)
             bridge._problems = []
             bridge._status = ""
             bridge._notice = "Working"

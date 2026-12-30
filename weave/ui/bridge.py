@@ -70,6 +70,7 @@ from ..poller import (
     LengthFiller,
     OwnerFetcher,
     PlaylistItemsFetcher,
+    ReportWriter,
     PlaylistMaker,
     PlaylistsFetcher,
     RecommendationsFetcher,
@@ -406,7 +407,7 @@ class Bridge(QObject):
         self._recommended: RecommendationsFetcher | None = None
         self._avatars: ChannelAvatarsFetcher | None = None
         self._playlists: PlaylistsFetcher | None = None
-        self._playlist_items: PlaylistItemsFetcher | None = None
+        self._playlist_items: dict[str, PlaylistItemsFetcher] = {}
         self._view_playlist = ""
         # Set once the window is going away, so nothing starts a new thread
         # after the shutdown has already waited for the old ones.
@@ -590,6 +591,7 @@ class Bridge(QObject):
         self._suggestions: list[str] = []
         self._suggestions_for = ""
         self._checkup: Checkup | None = None
+        self._reporter: ReportWriter | None = None
         self._checks: list = []
         self._cache_job: ImageCacheJob | None = None
         self._channel_feed: ChannelFeedFetcher | None = None
@@ -1164,9 +1166,10 @@ class Bridge(QObject):
             self._page_reading = (kind, part, words)
             self.pageReadingChanged.emit()
 
-    def _stop_page_reading(self, kind: str) -> None:
-        """The answer for one page came, whichever way it came."""
-        if self._page_reading[0] == kind:
+    def _stop_page_reading(self, kind: str, part: str = "") -> None:
+        """The answer for one page came, whichever way it came. Naming the
+        part leaves the words up while another one of that kind is read."""
+        if self._page_reading[0] == kind and part in ("", self._page_reading[1]):
             self._set_page_reading()
 
     def _get_page_reading(self) -> str:
@@ -2116,6 +2119,7 @@ class Bridge(QObject):
             RECOMMENDED: "suggestions", SEARCH: "the search",
             SETTINGS: "settings", DEBUG: "how things are",
             MUSIC_SETTINGS: "music settings", COMPANION: "the companion",
+            NOWPLAYING: "what is playing", WATCHING: "the video",
         }.get(kind, "the feed")
 
     def _get_back_label(self) -> str:
@@ -2194,6 +2198,7 @@ class Bridge(QObject):
         # The same call a fresh page goes through, so a restored set and a new
         # one cannot draw differently.
         self._web_results = self._db.decorate(stored)
+        self._search_next = len(stored) + 1
         self._set_status(f"{len(self._web_results)} results from YouTube, read "
                          f"{fmt.age_text(int(time.time()) - (age or 0))}")
 
@@ -2430,17 +2435,19 @@ class Bridge(QObject):
                                 append=True)
 
     def _fetch_results(self, start: int) -> None:
-        if self._searcher is not None and self._searcher.isRunning():
+        # The filters are part of what is asked, not only the words.
+        asked = (self._search_kind(self._search_text), start)
+        if self._asking("_searcher", asked):
             return
         self._loading_more = True
         self._set_status(f"searching YouTube for {self._search_text}")
         self._set_notice("Loading more" if start > 1 else "Searching YouTube",
                          clear_after_s=60)
-        self._searcher = SearchFetcher(self._db, self._cfg, self._search_text, start, PAGE, self,
-                                       filters=self._search_filters)
-        self._searcher.results.connect(self._on_web_results)
-        self._searcher.failed.connect(self._on_web_search_failed)
-        self._launch(self._searcher)
+        worker = SearchFetcher(self._db, self._cfg, self._search_text, start, PAGE, self,
+                               filters=self._search_filters)
+        worker.results.connect(self._while("_searcher", worker, self._on_web_results))
+        worker.failed.connect(self._while("_searcher", worker, self._on_web_search_failed))
+        self._instead("_searcher", worker, asked)
 
     def _on_web_results(self, query: str, start: int, rows: list) -> None:
         """Named apart from the music search handler, which this class already
@@ -2512,7 +2519,7 @@ class Bridge(QObject):
         What Weave played is already stored as it played, so the view has
         something to draw at once and this only fills in the older listening.
         """
-        if self._music_history is not None and self._music_history.isRunning():
+        if self._at_it(self._music_history):
             return
         self._music_history = MusicHistoryReader(self._db, self._cfg, self)
         self._music_history.ready.connect(self._on_music_history)
@@ -2643,7 +2650,7 @@ class Bridge(QObject):
 
     @Slot()
     def refreshPlaylists(self) -> None:
-        if self._playlists is not None and self._playlists.isRunning():
+        if self._at_it(self._playlists):
             return
         self._set_status("reading your playlists")
         self._set_notice("Reading your playlists", clear_after_s=120)
@@ -2673,28 +2680,38 @@ class Bridge(QObject):
     def _fetch_playlist_items(self, playlist_id: str, force: bool = False) -> None:
         if not playlist_id:
             return
-        if self._playlist_items is not None and self._playlist_items.isRunning():
-            return
         found = self._db.playlist(playlist_id)
         stamp = (found or {}).get("items_at")
         if not force and stamp and int(time.time()) - int(stamp) < PLAYLIST_TRUST_S:
             return
         self._set_status("reading the playlist")
         self._set_page_reading(PLAYLIST, playlist_id, "Reading the playlist")
-        self._playlist_items = PlaylistItemsFetcher(self._db, self._cfg, playlist_id, self)
-        self._playlist_items.ready.connect(self._on_playlist_items)
-        self._playlist_items.failed.connect(self._on_playlist_items_failed)
-        self._launch(self._playlist_items)
+        self._read_playlist(playlist_id)
+
+    def _read_playlist(self, playlist_id: str) -> bool:
+        """Read what is in one, beside any other being read: each keeps its
+        own, and one of them may be on its way into a box."""
+        running = self._playlist_items.get(playlist_id)
+        if self._at_it(running):
+            return True
+        worker = PlaylistItemsFetcher(self._db, self._cfg, playlist_id, self)
+        worker.ready.connect(self._on_playlist_items)
+        worker.failed.connect(self._on_playlist_items_failed)
+        self._playlist_items[playlist_id] = worker
+        if self._launch(worker):
+            return True
+        del self._playlist_items[playlist_id]
+        return False
 
     def _on_playlist_items_failed(self, playlist_id: str, message: str) -> None:
-        self._stop_page_reading(PLAYLIST)
+        self._stop_page_reading(PLAYLIST, playlist_id)
         self._set_status(f"playlist, {message}")
         if self._box_after_read and self._box_after_read == playlist_id:
             self._box_after_read = ""
             self._set_notice(f"The playlist could not be read, {message}", clear_after_s=8)
 
     def _on_playlist_items(self, playlist_id: str, count: int) -> None:
-        self._stop_page_reading(PLAYLIST)
+        self._stop_page_reading(PLAYLIST, playlist_id)
         self._set_status(f"{count} videos in this playlist")
         self.playlistsChanged.emit()
         if self._box_after_read and self._box_after_read == playlist_id:
@@ -2852,7 +2869,7 @@ class Bridge(QObject):
 
     def _companion_ask(self, video_id: str, chip: str = "", token: str = "") -> None:
         running = self._companion_fetch
-        if running is not None and running.isRunning():
+        if self._at_it(running):
             # One at a time. Whatever is wanted by then is looked at again
             # when this one lands, which is all that matters after a skip.
             return
@@ -3343,7 +3360,7 @@ class Bridge(QObject):
         trusted until the next day: the release that was just installed was
         not known to exist, and the page named the one before it.
         """
-        if self._update is not None and self._update.isRunning():
+        if self._at_it(self._update):
             return
         asked = self._db.get_int("update_checked_at", 0)
         if (time.time() - asked < UPDATE_INTERVAL_S
@@ -3482,7 +3499,7 @@ class Bridge(QObject):
         self._set_status(f"Cookies now read from {self._get_cookie_choice()}")
 
     def _run_cache_job(self, what: str) -> None:
-        if self._cache_job is not None and self._cache_job.isRunning():
+        if self._at_it(self._cache_job):
             return
         self._cache_working = True
         self.cacheChanged.emit()
@@ -3506,7 +3523,7 @@ class Bridge(QObject):
 
     @Slot(bool)
     def runChecks(self, network: bool = True) -> None:
-        if self._checkup is not None and self._checkup.isRunning():
+        if self._at_it(self._checkup):
             return
         self._set_notice("Checking", clear_after_s=60)
         self._checkup = Checkup(self._db, self._cfg, network, self)
@@ -3527,19 +3544,23 @@ class Bridge(QObject):
         for a problem somebody else has to look at. It carries no channel
         names, no video titles and nothing secret.
         """
-        from .. import report as report_bundle
-        self._set_notice("Writing the report", clear_after_s=30)
-        try:
-            path = report_bundle.write(self._db, self._cfg, network=False,
-                                       problems=list(self._problems))
-        except Exception as exc:
-            self._set_notice("")
-            self._set_status(f"the report could not be written, {type(exc).__name__}: {exc}")
+        if self._at_it(self._reporter):
             return
+        self._set_notice("Writing the report", clear_after_s=30)
+        self._reporter = ReportWriter(self._db, self._cfg, list(self._problems), self)
+        self._reporter.written.connect(self._on_report_written)
+        self._reporter.failed.connect(self._on_report_failed)
+        self._launch(self._reporter)
+
+    def _on_report_written(self, path: str) -> None:
         self._set_notice("")
-        self._report_path = str(path)
+        self._report_path = path
         self.reportChanged.emit()
         self._set_status(f"report written to {path}")
+
+    def _on_report_failed(self, why: str) -> None:
+        self._set_notice("")
+        self._set_status(f"the report could not be written, {why}")
 
     reportPath = Property(str, lambda self: self._report_path, notify=reportChanged)
 
@@ -3565,7 +3586,7 @@ class Bridge(QObject):
         # the channel behind them, so that is checked every time this is
         # reached rather than only when a fresh page comes in.
         self._fetch_loose_avatars()
-        if self._recommended is not None and self._recommended.isRunning():
+        if self._at_it(self._recommended):
             return
         # An empty list is worth asking for whatever its age. Otherwise a run
         # that came back with nothing wedges the view until the age runs out.
@@ -3649,7 +3670,7 @@ class Bridge(QObject):
         redraws the grid once it is done if the suggestions are still what is
         showing.
         """
-        if self._avatars is not None and self._avatars.isRunning():
+        if self._at_it(self._avatars):
             return
         keys = self._db.channels_missing_picture(
             self._db.channels_named_in(self._db.RECOMMENDED))
@@ -3734,15 +3755,15 @@ class Bridge(QObject):
         return False
 
     def _look_up_link(self, link) -> bool:
-        if self._link_target is not None and self._link_target.isRunning():
+        if self._asking("_link_target", link):
             return True
-        self._link_target = LinkTarget(self._cfg, link, self)
-        self._link_target.channel.connect(self._on_link_channel)
-        self._link_target.playlist.connect(self._on_link_playlist)
-        self._link_target.failed.connect(self._on_link_target_failed)
+        worker = LinkTarget(self._cfg, link, self)
+        worker.channel.connect(self._while("_link_target", worker, self._on_link_channel))
+        worker.playlist.connect(self._while("_link_target", worker, self._on_link_playlist))
+        worker.failed.connect(self._while("_link_target", worker, self._on_link_target_failed))
         self._start_channel_looking(OPENING_PLAYLIST if link.kind == "playlist"
                                     else LOOKING_WORDS)
-        if not self._launch(self._link_target):
+        if not self._instead("_link_target", worker, link):
             self._stop_channel_looking()
             return False
         return True
@@ -3790,7 +3811,7 @@ class Bridge(QObject):
         self.linkPreviewChanged.emit()
         if not self._preview["loading"]:
             return
-        if self._link_facts is not None and self._link_facts.isRunning():
+        if self._at_it(self._link_facts):
             self._link_facts.cancel()
         self._link_facts = LinkFacts(self._cfg, link.video_id, self)
         self._link_facts.ready.connect(self._on_link_facts)
@@ -4057,7 +4078,7 @@ class Bridge(QObject):
         found = self._db.channel(channel_key)
         if not found or found.get("platform") != "youtube":
             return
-        if self._channel_members is not None and self._channel_members.isRunning():
+        if self._asking("_channel_members", channel_key):
             return
         self._set_notice("reading the members tab")
         self._members_channel = channel_key
@@ -4066,6 +4087,7 @@ class Bridge(QObject):
         self._channel_members.fetched.connect(self._on_channel_members)
         self._channel_members.absent.connect(self._on_no_membership)
         self._channel_members.failed.connect(self._on_members_failed)
+        self._channel_members.about = channel_key
         self._launch(self._channel_members)
 
     @Slot()
@@ -4151,11 +4173,16 @@ class Bridge(QObject):
         ordinary channel is asked once and never again.
         """
         key = self._view_channel
-        if not key or self._channel_music_busy:
+        if not key or (self._channel_music_busy and self._channel_music_key == key):
             return
         if self._channel_music_key == key and self._channel_music:
             return
         row = self._db.channel(key) or {}
+        # One still reading another channel's records has them for nobody.
+        if self._at_it(self._artist_music):
+            self._artist_music.cancel()
+        self._artist_music = None
+        self._channel_music_busy = False
         self._channel_music_key = key
         self._channel_music = []
         self._channel_music_groups = []
@@ -4182,13 +4209,15 @@ class Bridge(QObject):
             return
         self._channel_music_busy = True
         self.channelTabChanged.emit()
-        self._artist_music = ArtistMusic(
+        worker = ArtistMusic(
             self._cfg, key, str(row.get("ext_id") or ""),
             self._db.channel_video_ids(key, ArtistMusic.SAMPLE), known, parent=self)
-        self._artist_music.ready.connect(self._on_channel_music)
-        self._artist_music.growing.connect(self._on_channel_music_growing)
-        self._artist_music.failed.connect(self._on_channel_music_failed)
-        if not self._launch(self._artist_music):
+        worker.ready.connect(self._while("_artist_music", worker, self._on_channel_music))
+        worker.growing.connect(
+            self._while("_artist_music", worker, self._on_channel_music_growing))
+        worker.failed.connect(
+            self._while("_artist_music", worker, self._on_channel_music_failed))
+        if not self._instead("_artist_music", worker, key):
             self._channel_music_busy = False
 
     def _kept_channel_music(self, key: str) -> dict | None:
@@ -4297,7 +4326,7 @@ class Bridge(QObject):
         so what was read yesterday is read again and what was read this
         morning is not.
         """
-        if self._channel_lists is not None and self._channel_lists.isRunning():
+        if self._asking("_channel_lists", self._view_channel):
             return
         found = self._db.channel(self._view_channel)
         if not found or found.get("platform") != "youtube":
@@ -4308,16 +4337,17 @@ class Bridge(QObject):
         stale = self._db.channel_playlists_lack_pictures(self._view_channel)
         if not force and not stale and age is not None and age < CHANNEL_PLAYLISTS_TRUST_S:
             return
-        self._channel_lists = ChannelPlaylistsFetcher(
+        worker = ChannelPlaylistsFetcher(
             self._db, self._cfg, self._view_channel, found["ext_id"], self)
-        self._channel_lists.fetched.connect(self._on_channel_playlists)
-        self._channel_lists.failed.connect(self._on_channel_playlists_failed)
+        worker.fetched.connect(self._while("_channel_lists", worker, self._on_channel_playlists))
+        worker.failed.connect(
+            self._while("_channel_lists", worker, self._on_channel_playlists_failed))
         # Said before it starts rather than after it lands. A channel with a
         # thousand playlists takes seconds to read, and a page that says
         # nothing for six seconds reads as a page that found nothing.
         self._channel_playlists_busy = True
         self.channelTabChanged.emit()
-        if not self._launch(self._channel_lists):
+        if not self._instead("_channel_lists", worker, self._view_channel):
             self._channel_playlists_busy = False
             self.channelTabChanged.emit()
 
@@ -4384,7 +4414,7 @@ class Bridge(QObject):
         Only when what is stored is old enough to be worth a request. Walking
         back onto a page a minute later asks nothing.
         """
-        if self._channel_feed is not None and self._channel_feed.isRunning():
+        if self._asking("_channel_feed", channel_key):
             return
         polled = (self._db.channel(channel_key) or {}).get("last_polled_at") or 0
         if time.time() - polled < CHANNEL_FEED_TRUST_S:
@@ -4393,6 +4423,7 @@ class Bridge(QObject):
         self._channel_feed.fetched.connect(self._on_channel_feed)
         self._channel_feed.failed.connect(
             lambda _key, message: self._set_status(f"could not read that channel, {message}"))
+        self._channel_feed.about = channel_key
         self._launch(self._channel_feed)
 
     def _on_channel_feed(self, channel_key: str, touched: int) -> None:
@@ -4414,7 +4445,7 @@ class Bridge(QObject):
         been opened yet needs: it wants every name in the window, not the
         first one that happened to ask.
         """
-        if self._details is not None and self._details.isRunning():
+        if self._at_it(self._details):
             pair = (channel_key, ext_id)
             if pair not in self._details_queue and len(self._details_queue) < DETAILS_WAITING:
                 self._details_queue.append(pair)
@@ -5127,7 +5158,7 @@ class Bridge(QObject):
         self._elsewhere_key = key
         self._play_card(key, listen=False)
         if self._elsewhere_key == key and not (
-                self._stream_check is not None and self._stream_check.isRunning()):
+                self._at_it(self._stream_check)):
             # Nothing reached the hand over, so nothing is waiting for it.
             self._elsewhere_key = ""
 
@@ -5364,7 +5395,7 @@ class Bridge(QObject):
         self._watch_comments = []
         self._watch_threads = 5
         self._watch_busy = ""
-        if self._watch_detail is not None and self._watch_detail.isRunning():
+        if self._at_it(self._watch_detail):
             self._watch_detail.cancel()
         self._watch_detail = None
         self.watchSideChanged.emit()
@@ -5564,7 +5595,7 @@ class Bridge(QObject):
         asked because its time has passed. One that has begun or ended plays,
         and one that still has not opens the panel, as such a press always did.
         """
-        if self._stream_check is not None and self._stream_check.isRunning():
+        if self._at_it(self._stream_check):
             return True
         ext_id = key.split(":", 1)[1] if ":" in key else ""
         if not ext_id:
@@ -5646,7 +5677,7 @@ class Bridge(QObject):
         """Find out whether a card marked for members still is, then do what
         the press asked for or say why not. One at a time: a second press while
         the first is being answered is the same question."""
-        if self._members_check is not None and self._members_check.isRunning():
+        if self._at_it(self._members_check):
             return
         row = self._card(key) or {}
         ext_id = key.split(":", 1)[1] if key.startswith("yt:") else ""
@@ -5977,7 +6008,7 @@ class Bridge(QObject):
             self.clearSuggestions()
             return
         self._suggest_wanted = (where, words)
-        if self._suggester is not None and self._suggester.isRunning():
+        if self._at_it(self._suggester):
             return                  # asked for when the one in flight is done
         self._ask_for_suggestions()
 
@@ -6058,7 +6089,7 @@ class Bridge(QObject):
         self._report_next_listen()
 
     def _report_next_listen(self) -> None:
-        if self._listen_reporter is not None and self._listen_reporter.isRunning():
+        if self._at_it(self._listen_reporter):
             return
         if not self._heard_waiting:
             return
@@ -6223,9 +6254,12 @@ class Bridge(QObject):
                 self._shelves = remembered
                 self.musicChanged.emit()
                 self._shelves_age = self._db.get_int("music_shelves_at", 0)
-                if not force and time.time() - self._shelves_age < SHELF_LIFETIME_S:
-                    return
-        if self._home is not None and self._home.isRunning():
+        # Asked of the ones in hand as well. Asked only of the ones just read
+        # back, every visit to the page after the first gathered them anew.
+        if (not force and self._shelves
+                and time.time() - self._shelves_age < SHELF_LIFETIME_S):
+            return
+        if self._at_it(self._home):
             return
         self._home = MusicHome(self._cfg, self)
         self._home.shelves.connect(self._on_shelves)
@@ -6495,7 +6529,7 @@ class Bridge(QObject):
     def _name_favourite_makers(self) -> None:
         """Find who made the favourites that do not say. No request for those
         what is stored already names, one music call each for the rest."""
-        if self._favourite_makers is not None and self._favourite_makers.isRunning():
+        if self._at_it(self._favourite_makers):
             return
         self._favourite_makers = FavouriteMakers(self._db, self._cfg, self)
         self._favourite_makers.ready.connect(self._on_favourite_makers)
@@ -6535,7 +6569,7 @@ class Bridge(QObject):
         if channel:
             self.openChannel(channel["key"])
             return
-        if self._artist_open is not None and self._artist_open.isRunning():
+        if self._at_it(self._artist_open):
             return
         self._set_status("Looking for the channel")
         self._artist_open = ArtistMusic(self._cfg, "", artist_id, [], artist_id,
@@ -7062,7 +7096,7 @@ class Bridge(QObject):
     @Slot(int, str, str)
     def makePlaylistFromBox(self, box_id: int, title: str, privacy: str) -> None:
         """Make a playlist on the account out of a box, in the box's order."""
-        if self._playlist_maker is not None and self._playlist_maker.isRunning():
+        if self._at_it(self._playlist_maker):
             self._set_notice("A playlist is already being made", clear_after_s=4)
             return
         title = (title or "").strip()
@@ -7128,15 +7162,8 @@ class Bridge(QObject):
         if found["items_at"]:
             self._copy_playlist_into_box(playlist_id)
             return
-        if self._playlist_items is not None and self._playlist_items.isRunning():
-            self._set_notice("A playlist is being read already, try again in a moment",
-                             clear_after_s=4)
-            return
         self._box_after_read = playlist_id
-        self._playlist_items = PlaylistItemsFetcher(self._db, self._cfg, playlist_id, self)
-        self._playlist_items.ready.connect(self._on_playlist_items)
-        self._playlist_items.failed.connect(self._on_playlist_items_failed)
-        if not self._launch(self._playlist_items):
+        if not self._read_playlist(playlist_id):
             self._box_after_read = ""
             return
         self._set_notice(f"Reading {found['title']} first", clear_after_s=120)
@@ -7187,14 +7214,13 @@ class Bridge(QObject):
         made = self.createMusicBox(name)
         if made < 0:
             return -1
-        for entry in songs:
-            key = str(entry["key"])
-            self._db.put_in_music_box(made, {
-                "ext_id": key.split(":", 1)[1], "title": entry.get("title"),
-                "artist": entry.get("artist") or None,
-                "artist_id": entry.get("artistId") or None,
-                "thumbnail_url": plain_source(entry.get("thumbnail")) or None,
-                "duration_s": None})
+        self._db.put_many_in_music_box(made, [{
+            "ext_id": str(entry["key"]).split(":", 1)[1], "title": entry.get("title"),
+            "artist": entry.get("artist") or None,
+            "artist_id": entry.get("artistId") or None,
+            "thumbnail_url": plain_source(entry.get("thumbnail")) or None,
+            "duration_s": entry.get("duration_s") or self._seconds(entry.get("duration")),
+        } for entry in songs])
         self._set_notice(f"The queue is kept as {name.strip()}", clear_after_s=4)
         self.musicBoxesChanged.emit()
         return made
@@ -7214,6 +7240,7 @@ class Bridge(QObject):
             "artist": row["channel_title"] or "",
             "thumbnail": qml_source(row["thumbnail_url"]),
             "artistId": row["artist_id"] or "",
+            "duration_s": row["duration_s"],
             "live": False,
             "url": ids.watch_url("youtube", row["ext_id"]),
         } for row in rows]
@@ -7318,17 +7345,16 @@ class Bridge(QObject):
                                      target.label, self), target)
 
     def _start_tracks(self, worker: TrackList, target: MusicList) -> None:
-        if self._tracks is not None and self._tracks.isRunning():
+        if self._asking("_tracks", target):
             return
         self._searching = True
         self.musicChanged.emit()
-        self._tracks = worker
         # The list the rows belong to travels with the worker, since the view
         # can have moved on by the time they arrive.
-        self._tracks.tracks.connect(
-            lambda rows, label: self._on_tracks(rows, label, target))
-        self._tracks.failed.connect(self._on_search_failed)
-        self._launch(self._tracks)
+        worker.tracks.connect(self._while(
+            "_tracks", worker, lambda rows, label: self._on_tracks(rows, label, target)))
+        worker.failed.connect(self._while("_tracks", worker, self._on_search_failed))
+        self._instead("_tracks", worker, target)
 
     def _play_station(self, video_id: str, label: str,
                       pressed: dict | None = None) -> None:
@@ -7344,7 +7370,7 @@ class Bridge(QObject):
         bar, no song, no sign it had been heard. The rest of the station joins
         the queue behind it when it lands.
         """
-        if self._station is not None and self._station.isRunning():
+        if self._asking("_station", video_id):
             return
         if pressed and self._audio:
             self._station_seed = f"yt:{video_id}"
@@ -7359,10 +7385,11 @@ class Bridge(QObject):
         self._searching = True
         self.musicChanged.emit()
         self._set_status(f"starting {label}" if label else "starting a station")
-        self._station = TrackList(self._cfg, TrackList.RADIO, video_id, label, self)
-        self._station.tracks.connect(lambda rows, _label: self._on_station(rows))
-        self._station.failed.connect(self._on_search_failed)
-        self._launch(self._station)
+        worker = TrackList(self._cfg, TrackList.RADIO, video_id, label, self)
+        worker.tracks.connect(self._while(
+            "_station", worker, lambda rows, _label: self._on_station(rows)))
+        worker.failed.connect(self._while("_station", worker, self._on_search_failed))
+        self._instead("_station", worker, video_id)
 
     def _on_station(self, rows: list) -> None:
         self._searching = False
@@ -7385,14 +7412,15 @@ class Bridge(QObject):
         self._audio.play_items(items)
 
     def _start_music_search(self, target: MusicList) -> None:
-        if self._search is not None and self._search.isRunning():
+        if self._asking("_search", target):
             return
         self._searching = True
         self.musicChanged.emit()
-        self._search = MusicSearch(self._cfg, target.ident, self)
-        self._search.results.connect(lambda rows: self._on_results(rows, target))
-        self._search.failed.connect(self._on_search_failed)
-        self._launch(self._search)
+        worker = MusicSearch(self._cfg, target.ident, self)
+        worker.results.connect(self._while(
+            "_search", worker, lambda rows: self._on_results(rows, target)))
+        worker.failed.connect(self._while("_search", worker, self._on_search_failed))
+        self._instead("_search", worker, target)
 
     def _on_shelves(self, shelves: list) -> None:
         self._shelves = shelves
@@ -7595,7 +7623,7 @@ class Bridge(QObject):
         """Closed until the next video starts, rather than closed for good. It
         mirrors what is playing, so the next thing that plays brings it back."""
         self._detail_closed = True
-        if self._detail is not None and self._detail.isRunning():
+        if self._at_it(self._detail):
             self._detail.cancel()
         self.detailChanged.emit()
 
@@ -7623,7 +7651,7 @@ class Bridge(QObject):
         self._now_busy = ""
         self._now_read = set()
         for worker in (self._now_side, self._now_detail):
-            if worker is not None and worker.isRunning():
+            if self._at_it(worker):
                 worker.cancel()
         self.nowChanged.emit()
         self._read_now_tab()
@@ -7765,19 +7793,16 @@ class Bridge(QObject):
         row = self._video_for_detail(key)
         if not row or self._now_busy == "comments":
             return
-        if self._now_detail is not None and self._now_detail.isRunning():
-            self._now_detail.cancel()
-            self._now_detail.wait(3000)
         self._now_busy = "comments"
         self.nowChanged.emit()
-        self._now_detail = DetailFetcher(
+        worker = DetailFetcher(
             self._db, self._cfg, row["key"], row["ext_id"],
             ids.watch_url(row["platform"], row["ext_id"]),
             self._now_threads, parent=self)
-        self._now_detail.comments.connect(self._on_now_comments)
-        self._now_detail.votes.connect(lambda *_a: self.nowChanged.emit())
-        self._now_detail.failed.connect(self._on_now_detail_failed)
-        if not self._launch(self._now_detail):
+        worker.comments.connect(self._while("_now_detail", worker, self._on_now_comments))
+        worker.votes.connect(lambda *_a: self.nowChanged.emit())
+        worker.failed.connect(self._while("_now_detail", worker, self._on_now_detail_failed))
+        if not self._instead("_now_detail", worker):
             self._now_busy = ""
 
     def _on_now_comments(self, key: str, threads: list, extra: dict) -> None:
@@ -7793,8 +7818,6 @@ class Bridge(QObject):
         self.nowChanged.emit()
 
     def _on_now_detail_failed(self, what: str, message: str) -> None:
-        if self._stale(self._now_detail):
-            return
         self._now_busy = ""
         self.nowChanged.emit()
         self._set_status(f"{what}, {message}")
@@ -7912,20 +7935,19 @@ class Bridge(QObject):
         ext_id = key.split(":", 1)[1] if key.startswith("yt:") else ""
         if not ids.VIDEO_ID.match(ext_id):
             return
-        if self._detail is not None and self._detail.isRunning():
-            self._detail.cancel()
-            self._detail.wait(3000)
         self._detail_loading = True
         self.detailChanged.emit()
         row = self._video_for_detail(key) or {}
-        self._detail = DetailFetcher(self._db, self._cfg, key, ext_id,
-                                     ids.watch_url("youtube", ext_id),
-                                     self._detail_threads, self,
-                                     announced=row.get("live_status") == "is_upcoming")
-        self._detail.votes.connect(self._on_votes)
-        self._detail.comments.connect(self._on_comments)
-        self._detail.failed.connect(self._on_detail_failed)
-        self._launch(self._detail)
+        worker = DetailFetcher(self._db, self._cfg, key, ext_id,
+                               ids.watch_url("youtube", ext_id),
+                               self._detail_threads, self,
+                               announced=row.get("live_status") == "is_upcoming")
+        worker.votes.connect(self._while("_detail", worker, self._on_votes))
+        worker.comments.connect(self._while("_detail", worker, self._on_comments))
+        worker.failed.connect(self._while("_detail", worker, self._on_detail_failed))
+        # Never waited for: the one it takes the place of can need seconds to
+        # stop, and the window stood still for them.
+        self._instead("_detail", worker)
 
     def _on_votes(self, key: str, count: int) -> None:
         self._detail_dislikes = (key, count)
@@ -8008,7 +8030,7 @@ class Bridge(QObject):
         self._detail_key = ""
         self._detail_comments = []
         self._detail_closed = False
-        if self._detail is not None and self._detail.isRunning():
+        if self._at_it(self._detail):
             self._detail.cancel()
         self.detailChanged.emit()
 
@@ -8055,7 +8077,7 @@ class Bridge(QObject):
 
     @Slot()
     def connectTwitch(self) -> None:
-        if self._twitch is not None and self._twitch.isRunning():
+        if self._at_it(self._twitch):
             return
         self._twitch_status = "asking Twitch for a code"
         self.twitchChanged.emit()
@@ -8087,12 +8109,12 @@ class Bridge(QObject):
 
     def _live_check_gave_up(self) -> None:
         """Nothing may leave the bar saying it is working for ever."""
-        if self._live is None or not self._live.isRunning():
+        if not self._at_it(self._live):
             self._set_live_checking(False)
 
     @Slot()
     def refreshLive(self) -> None:
-        if self._live is not None and self._live.isRunning():
+        if self._at_it(self._live):
             return
         self._live = LiveWatcher(self._db, self._cfg, self)
         self._live.updated.connect(self._on_live)
@@ -8189,7 +8211,7 @@ class Bridge(QObject):
 
     @Slot()
     def importSubscriptions(self) -> None:
-        if self._importer is not None and self._importer.isRunning():
+        if self._at_it(self._importer):
             return
         self._set_import("working", "reading the subscription list from YouTube")
         self._set_status("importing the subscription list")
@@ -8204,7 +8226,7 @@ class Bridge(QObject):
 
     def _fetch_history(self, force: bool = False, start: int = 1,
                        append: bool = False) -> None:
-        if self._history is not None and self._history.isRunning():
+        if self._at_it(self._history):
             return
         age = self._db.cached_age_s(self._db.HISTORY)
         if (not force and age is not None and age < HISTORY_TRUST_S
@@ -8252,7 +8274,7 @@ class Bridge(QObject):
         table for nothing; this is the rest, a few at a time, once in the life
         of a video.
         """
-        if self._owners is not None and self._owners.isRunning():
+        if self._at_it(self._owners):
             return
         self._owners = OwnerFetcher(self._db, self._cfg, kind, parent=self)
         self._owners.fetched.connect(self._on_owners)
@@ -8305,7 +8327,7 @@ class Bridge(QObject):
             return False
         self._set_add("working", f"Looking for {ref.value}")
         self._add_queue.append((ref, group_id))
-        if self._adder is not None and self._adder.isRunning():
+        if self._at_it(self._adder):
             waiting = len(self._add_queue)
             self._set_status(f"{ref.value} is waiting, "
                              f"{waiting} to resolve after the one in flight"
@@ -8361,6 +8383,36 @@ class Bridge(QObject):
                             self._on_worker_crashed(worker, message))
         thread.start()
         return True
+
+    @staticmethod
+    def _at_it(worker) -> bool:
+        return worker is not None and worker.isRunning()
+
+    def _instead(self, name: str, worker, about: object = None) -> bool:
+        """Start this worker in the place of the one under that name.
+
+        The newest press is the one that is wanted. Refusing it because an
+        older one was still running is how a second song pressed within the
+        three seconds a station takes did nothing at all, and how a list or a
+        search was never asked for and the page went on showing the one before.
+
+        What the older one still says is not listened to, see `_while`.
+        """
+        worker.about = about
+        older = getattr(self, name)
+        setattr(self, name, worker)
+        if self._at_it(older):
+            older.cancel()
+        return self._launch(worker)
+
+    def _asking(self, name: str, about: object) -> bool:
+        """Whether that worker is at it for this very thing."""
+        worker = getattr(self, name)
+        return self._at_it(worker) and worker.about == about
+
+    def _while(self, name: str, worker, slot):
+        """That slot, for as long as the worker is the one under that name."""
+        return lambda *said: slot(*said) if getattr(self, name) is worker else None
 
     def _on_worker_crashed(self, worker, message: str) -> None:
         """A worker stopped on an exception it never expected.
@@ -8440,11 +8492,12 @@ class Bridge(QObject):
         elif worker is self._twitch:
             self._twitch_status = f"Twitch login failed, {message}"
             self.twitchChanged.emit()
-        elif worker in (self._checkup, self._playlists, self._playlist_items):
+        elif worker in (self._checkup, self._playlists, self._reporter):
             self._set_notice("")
-            if worker is self._playlist_items:
-                self._stop_page_reading(PLAYLIST)
-                self._box_after_read = ""
+        elif worker in self._playlist_items.values():
+            self._set_notice("")
+            self._stop_page_reading(PLAYLIST)
+            self._box_after_read = ""
         elif worker is self._channel_members:
             # The button was pressed and nothing came of it, so it goes back
             # to off rather than sitting on with an empty half behind it.
@@ -8756,7 +8809,7 @@ class Bridge(QObject):
         """
         if not self._cfg.fill_lengths:
             return
-        if self._lengths is not None and self._lengths.isRunning():
+        if self._at_it(self._lengths):
             return
         self._lengths = LengthFiller(self._db, self._cfg,
                                      self._cfg.length_channels_per_tick, self)

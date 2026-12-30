@@ -1077,6 +1077,31 @@ class Checkup(Worker):
                          for check in report.checks])
 
 
+class ReportWriter(Worker):
+    """The file that goes to somebody else, off the interface thread, since it
+    runs every one of the doctor's checks."""
+
+    written = Signal(str)                # where it is
+    failed = Signal(str)
+
+    def __init__(self, db: Database, cfg: Config, problems: list[str],
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._db = db
+        self._cfg = cfg
+        self._problems = problems
+
+    def work(self) -> None:
+        from . import report
+
+        try:
+            path = report.write(self._db, self._cfg, network=False, problems=self._problems)
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
+        self.written.emit(str(path))
+
+
 class UpdateCheck(Worker):
     """Whether a newer release than this one has been published.
 
