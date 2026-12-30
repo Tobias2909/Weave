@@ -214,9 +214,9 @@ class Bridge(BoxesArea, PlaylistsArea, ChannelsArea, UpkeepArea, LiveArea, Compa
         self._searcher: SearchFetcher | None = None
         self._checks: list = []
         self._channel_lists: ChannelPlaylistsFetcher | None = None
-        # A playlist to be copied into a box once it has been read, since
+        # The playlists to be copied into a box once they have been read, since
         # one never opened has nothing stored to copy.
-        self._box_after_read = ""
+        self._boxes_after_read: set[str] = set()
         self._mpv_running = False
         self._link_target: LinkTarget | None = None
         # A time the video is to start at once mpv reports it, since the
@@ -1262,8 +1262,7 @@ class Bridge(BoxesArea, PlaylistsArea, ChannelsArea, UpkeepArea, LiveArea, Compa
             # down here like any other flag.
             self._stop_channel_looking()
         elif worker is self._cache_job:
-            self._cache_working = False
-            self.cacheChanged.emit()
+            self._end_cache_job()
         elif worker is self._twitch:
             self._twitch_status = f"Twitch login failed, {message}"
             self.twitchChanged.emit()
@@ -1272,7 +1271,8 @@ class Bridge(BoxesArea, PlaylistsArea, ChannelsArea, UpkeepArea, LiveArea, Compa
         elif worker in self._playlist_items.values():
             self._set_notice("")
             self._stop_page_reading(PLAYLIST)
-            self._box_after_read = ""
+            self._boxes_after_read -= {playlist_id for playlist_id, reading
+                                       in self._playlist_items.items() if reading is worker}
         elif worker is self._channel_members:
             # The button was pressed and nothing came of it, so it goes back
             # to off rather than sitting on with an empty half behind it.

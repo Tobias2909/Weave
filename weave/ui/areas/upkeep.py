@@ -45,6 +45,8 @@ class UpkeepArea(Signals):
         # whether anything actually has to be dropped.
         self._cache_held = 0
         self._cache_working = False
+        # The job that waits for the one running.
+        self._cache_next = ""
 
     def _get_cache_text(self) -> str:
         """What the picture cache holds, in the words the cache subcommand
@@ -406,7 +408,15 @@ class UpkeepArea(Signals):
         self._run_cache_job(ImageCacheJob.TIDY)
 
     def _run_cache_job(self, what: str) -> None:
-        if self._at_it(self._cache_job):
+        """Start one, or keep it for after the one running. Dropping it would
+        leave a press unanswered, or the tidying at the start undone until the
+        next start. Of two that wait the one that takes more away is kept, and
+        measuring need not wait at all, since each of them measures at its end.
+        """
+        if self._cache_working:
+            by_reach = ("", ImageCacheJob.TIDY, ImageCacheJob.PRUNE, ImageCacheJob.CLEAR)
+            if what in by_reach:
+                self._cache_next = max(what, self._cache_next, key=by_reach.index)
             return
         self._cache_working = True
         self.cacheChanged.emit()
@@ -418,13 +428,19 @@ class UpkeepArea(Signals):
             self._cache_working = False
             self.cacheChanged.emit()
 
-    def _on_cache_job(self, what: str, held: int, dropped: int) -> None:
+    def _end_cache_job(self) -> None:
         self._cache_working = False
+        self.cacheChanged.emit()
+        waiting, self._cache_next = self._cache_next, ""
+        if waiting:
+            self._run_cache_job(waiting)
+
+    def _on_cache_job(self, what: str, held: int, dropped: int) -> None:
         self._cache_held = held
         self._cache_line = (f"{held / 1024 / 1024:.1f} MB of a "
                             f"{imagecache.ceiling_label(self._ceiling_mb())} "
                             f"ceiling, kept for {self._cfg.image_days} days")
-        self.cacheChanged.emit()
+        self._end_cache_job()
         if what in (ImageCacheJob.PRUNE, ImageCacheJob.CLEAR):
             self._set_status(f"{dropped} pictures dropped from the cache")
 

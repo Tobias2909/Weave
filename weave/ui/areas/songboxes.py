@@ -428,9 +428,9 @@ class SongBoxesArea(Signals):
         if found["items_at"]:
             self._copy_playlist_into_box(playlist_id)
             return
-        self._box_after_read = playlist_id
+        self._boxes_after_read.add(playlist_id)
         if not self._read_playlist(playlist_id):
-            self._box_after_read = ""
+            self._boxes_after_read.discard(playlist_id)
             return
         self._set_notice(f"Reading {found['title']} first", clear_after_s=120)
 

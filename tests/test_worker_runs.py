@@ -1498,7 +1498,8 @@ class WorkerRuns(unittest.TestCase):
             bridge._twitch_status = "asking Twitch for a code"
             bridge._making_playlist = "Road trip"
             bridge._making_rows = [{"ext_id": "aaaaaaaaaaa"}]
-            bridge._box_after_read = "PL1"
+            bridge._cache_next = ""
+            bridge._boxes_after_read = {"PL1", "PL2"}
             bridge._companion_state = "asking"
             bridge._companion_why = ""
             # The members button crashing has to put itself back to off, on
@@ -1562,7 +1563,7 @@ class WorkerRuns(unittest.TestCase):
         self.assertEqual((bridge._making_playlist, bridge._making_rows), ("", []))
         bridge, worker = make("_playlist_items")
         Bridge._on_worker_crashed(bridge, worker, "x")
-        self.assertEqual(bridge._box_after_read, "")
+        self.assertEqual(bridge._boxes_after_read, {"PL2"}, "the other one is still read")
         # The companion page stops saying it is asking.
         bridge, worker = make("_companion_fetch")
         Bridge._on_worker_crashed(bridge, worker, "x")

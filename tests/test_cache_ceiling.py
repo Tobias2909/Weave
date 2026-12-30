@@ -10,6 +10,7 @@ picture is drawn, the settings page, and the cache subcommand.
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PySide6.QtCore import QCoreApplication, QObject
 
@@ -124,6 +125,54 @@ class ChoosingIt(unittest.TestCase):
     def test_choosing_the_one_already_in_force_does_nothing(self):
         self.choose(300)
         self.assertEqual(self.jobs, [])
+
+
+
+class OneAfterAnother(unittest.TestCase):
+    """A job asked for while another runs gets its turn."""
+
+    def setUp(self):
+        self.bridge = Bridge.__new__(Bridge)
+        QObject.__init__(self.bridge)
+        self.bridge._cfg = Config(raw={})
+        self.bridge._db = mock.Mock(image_max_mb=lambda default: default)
+        self.bridge._cache_job = None
+        self.bridge._cache_working = False
+        self.bridge._cache_next = ""
+        self.bridge._cache_held = 0
+        self.bridge._set_status = lambda _line: None
+        self.started = []
+        self.bridge._launch = lambda job: self.started.append(job._what) or True
+
+    def end(self):
+        Bridge._on_cache_job(self.bridge, self.started[-1], 0, 0)
+
+    def test_the_tidying_at_the_start_waits_for_a_measurement(self):
+        Bridge._run_cache_job(self.bridge, ImageCacheJob.MEASURE)
+        Bridge.tidyPictures(self.bridge)
+        self.assertEqual(self.started, [ImageCacheJob.MEASURE])
+        self.end()
+        self.assertEqual(self.started, [ImageCacheJob.MEASURE, ImageCacheJob.TIDY])
+        self.end()
+        self.assertEqual(len(self.started), 2)
+        self.assertFalse(self.bridge._cache_working)
+
+    def test_of_two_that_wait_the_one_that_takes_more_away_runs(self):
+        for first, second in ((ImageCacheJob.CLEAR, ImageCacheJob.PRUNE),
+                              (ImageCacheJob.PRUNE, ImageCacheJob.CLEAR)):
+            self.started.clear()
+            Bridge.tidyPictures(self.bridge)
+            Bridge._run_cache_job(self.bridge, first)
+            Bridge._run_cache_job(self.bridge, second)
+            self.end()
+            self.end()
+            self.assertEqual(self.started, [ImageCacheJob.TIDY, ImageCacheJob.CLEAR])
+
+    def test_measuring_does_not_wait_since_every_job_measures(self):
+        Bridge.tidyPictures(self.bridge)
+        Bridge._run_cache_job(self.bridge, ImageCacheJob.MEASURE)
+        self.end()
+        self.assertEqual(self.started, [ImageCacheJob.TIDY])
 
 
 if __name__ == "__main__":

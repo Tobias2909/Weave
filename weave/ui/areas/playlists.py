@@ -194,16 +194,16 @@ class PlaylistsArea(Signals):
     def _on_playlist_items_failed(self, playlist_id: str, message: str) -> None:
         self._stop_page_reading(PLAYLIST, playlist_id)
         self._set_status(f"playlist, {message}")
-        if self._box_after_read and self._box_after_read == playlist_id:
-            self._box_after_read = ""
+        if playlist_id in self._boxes_after_read:
+            self._boxes_after_read.discard(playlist_id)
             self._set_notice(f"The playlist could not be read, {message}", clear_after_s=8)
 
     def _on_playlist_items(self, playlist_id: str, count: int) -> None:
         self._stop_page_reading(PLAYLIST, playlist_id)
         self._set_status(f"{count} videos in this playlist")
         self.playlistsChanged.emit()
-        if self._box_after_read and self._box_after_read == playlist_id:
-            self._box_after_read = ""
+        if playlist_id in self._boxes_after_read:
+            self._boxes_after_read.discard(playlist_id)
             self._copy_playlist_into_box(playlist_id)
         if self._view_kind == PLAYLIST and self._view_playlist == playlist_id:
             self.reload()

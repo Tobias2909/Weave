@@ -85,7 +85,7 @@ def bridge_for(test):
     bridge._playlist_maker = None
     bridge._making_playlist = ""
     bridge._making_rows = []
-    bridge._box_after_read = ""
+    bridge._boxes_after_read = set()
     bridge._playlist_items = {}
     bridge._launch = Launched()
     for name in ("playlistsChanged",):
@@ -173,7 +173,22 @@ class PlaylistToBox(unittest.TestCase):
         self.stored(bridge)
         Bridge._on_playlist_items(bridge, "PL1", 3)
         self.assertEqual([box["count"] for box in bridge._db.music_boxes()], [2])
-        self.assertEqual(bridge._box_after_read, "")
+        self.assertEqual(bridge._boxes_after_read, set())
+
+    def test_two_playlists_never_read_both_become_boxes(self):
+        bridge = bridge_for(self)
+        bridge._db.replace_playlists([{"ext_id": "PL1", "title": "First list"},
+                                      {"ext_id": "PL2", "title": "Second list"}])
+        bridge._stop_page_reading = lambda *_a: None
+        bridge._view_kind = "music"
+        for playlist_id in ("PL1", "PL2"):
+            Bridge.boxFromPlaylist(bridge, playlist_id)
+        for playlist_id in ("PL1", "PL2"):
+            bridge._db.replace_playlist_items(playlist_id, [
+                {"ext_id": "aaaaaaaaaaa", "title": "A song", "duration_s": 200}])
+            Bridge._on_playlist_items(bridge, playlist_id, 1)
+        self.assertEqual({box["name"] for box in bridge._db.music_boxes()},
+                         {"First list", "Second list"})
 
     def test_the_chooser_lists_yours_then_the_kept_ones(self):
         bridge = bridge_for(self)
