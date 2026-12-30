@@ -214,18 +214,17 @@ class MouseNavigation(QObject):
         return super().eventFilter(watched, event)
 
 
-def install(app, bridge) -> MouseNavigation:
+def install(window, bridge, parent: QObject) -> MouseNavigation:
     """Make the mouse's back and forward buttons walk the view history.
 
-    Called once, with the application and the bridge:
+    On the window, which every press in it passes through first, popups
+    included. On the application it was asked about every event of every
+    object there is: opening one page is thousands of them, each a call into
+    Python to say that it is not a press.
 
-        navigation.install(app, bridge)
-
-    The filter is parented to the application, so Qt owns it and it lives
-    exactly as long as the application does. It is returned as well, for a
-    caller that would rather hold on to it itself.
+    The filter belongs to the parent, so Qt owns it for as long as that lives.
     """
-    nav = MouseNavigation(bridge, parent=app)
-    app.installEventFilter(nav)
-    app.aboutToQuit.connect(nav.stop)
+    nav = MouseNavigation(bridge, parent=parent)
+    window.installEventFilter(nav)
+    parent.aboutToQuit.connect(nav.stop)
     return nav

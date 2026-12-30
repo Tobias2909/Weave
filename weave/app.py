@@ -139,17 +139,10 @@ def run(argv: list[str], on_ready: Callable | None = None) -> int:
     # rather than handed down through the window.
     videoitem.attach(audio.engine)
     videoitem.attach(video.engine, videoitem.VIDEO)
-    # The mouse back and forward buttons are not delivered to any one item,
-    # so they are read at the application before anything else sees them.
-    navigation.install(app, bridge)
-
     engine = QQmlApplicationEngine()
     # Installed before anything loads, so the very first images already go
     # through it.
-    # The ceiling is the one from the settings page when one was chosen there,
-    # and the config's otherwise.
-    pictures = imagecache.install(engine, paths.IMAGE_CACHE,
-                                  db.image_max_mb(cfg.image_max_mb), cfg.image_days)
+    pictures = imagecache.install(engine, paths.IMAGE_CACHE, cfg.image_days)
     # A thumbnail that answers 404 is a video that is gone, and the picture is
     # the only part of the app that ever finds that out. The reporter emits
     # from a pool thread, so this crosses to the window queued.
@@ -188,6 +181,9 @@ def run(argv: list[str], on_ready: Callable | None = None) -> int:
     # context property re-evaluates the bindings that read it.
     context.setContextProperty("EffectsAvailable", _effects_available())
     _restore_geometry(window, db)
+    # The mouse back and forward buttons are not delivered to any one item, so
+    # they are read at the window before anything in it sees them.
+    navigation.install(window, bridge, parent=app)
     # How big a picture Auto fetches follows the screen the window is on.
     ScreenWatch(window, video, parent=app)
     # And the music is told when the window is not being drawn, minimized or
@@ -230,6 +226,9 @@ def run(argv: list[str], on_ready: Callable | None = None) -> int:
     # After the window has drawn once, so the pages open over a window that
     # already looks like something rather than over an empty one.
     QTimer.singleShot(900, bridge.showWizardIfNeeded)
+    # Old pictures go once everything above has been drawn. It walks the whole
+    # cache, which held the window back by a tenth of a second and more.
+    QTimer.singleShot(5000, bridge.tidyPictures)
 
     def shutdown() -> None:
         feed_timer.stop()

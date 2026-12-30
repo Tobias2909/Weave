@@ -1146,6 +1146,8 @@ class ImageCacheJob(Worker):
     MEASURE = "measure"
     PRUNE = "prune"
     CLEAR = "clear"
+    # The same as prune, by itself a moment after the start, so nobody is told.
+    TIDY = "tidy"
 
     # what was asked for, bytes held afterwards, pictures dropped
     done = Signal(str, int, int)
@@ -1164,7 +1166,7 @@ class ImageCacheJob(Worker):
             # Everything is past its window when the window is nothing, so
             # emptying is the same call rather than a second way to delete.
             dropped, _freed = imagecache.prune(self._directory, 0)
-        elif self._what == self.PRUNE:
+        elif self._what in (self.PRUNE, self.TIDY):
             aged, _freed = imagecache.prune(self._directory, self._ttl)
             spilled, _over = imagecache.enforce_ceiling(self._directory, self._max_bytes)
             dropped = aged + spilled

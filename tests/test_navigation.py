@@ -12,7 +12,11 @@ touches, which is the pattern the worker tests already use, because a real one
 would want a database, a window and mpv for a question about a list.
 """
 
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
@@ -26,6 +30,7 @@ from weave.ui.navigation import (
 )
 
 _app = QCoreApplication.instance() or QCoreApplication([])
+ROOT = Path(__file__).resolve().parents[1]
 
 ALL = ("all", -1, "", "", None)
 GROUP = ("group", 3, "", "", None)
@@ -699,6 +704,44 @@ class TheSectionPage(unittest.TestCase):
         self.assertEqual(Bridge._get_shelf_page(bridge), {})
 
 
+IN_A_WINDOW = """
+from PySide6.QtCore import QObject, QPoint, Qt, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtTest import QTest
+from weave.ui import navigation
+
+app = QGuiApplication([])
+
+class Bridge:
+    def goBack(self):
+        print("back")
+    def goForward(self):
+        print("forward")
+
+engine = QQmlApplicationEngine()
+engine.loadData(b'''
+import QtQuick
+import QtQuick.Controls.Basic
+ApplicationWindow {
+    width: 200; height: 100; visible: true
+    property alias shown: over.visible
+    Popup { id: over; width: 100; height: 50; modal: true }
+}''')
+window = engine.rootObjects()[0]
+nav = navigation.install(window, Bridge(), parent=app)
+left = Qt.MouseButton.LeftButton
+for button in (Qt.MouseButton.BackButton, Qt.MouseButton.ForwardButton, left):
+    QTest.mouseClick(window, button, Qt.KeyboardModifier.NoModifier, QPoint(20, 20))
+window.setProperty("shown", True)
+app.processEvents()
+print("popup", window.property("shown"))
+QTest.mouseClick(window, Qt.MouseButton.BackButton, Qt.KeyboardModifier.NoModifier,
+                 QPoint(20, 20))
+window.close()
+"""
+
+
 class TheMouseButtons(unittest.TestCase):
     """The event filter itself, fed the events Qt would feed it."""
 
@@ -735,6 +778,15 @@ class TheMouseButtons(unittest.TestCase):
         nav = MouseNavigation(bridge)
         self.assertFalse(nav.eventFilter(nav, self.press(Qt.MouseButton.LeftButton)))
         self.assertEqual(bridge.calls, [])
+
+    def test_a_press_in_the_window_is_read_with_a_popup_open_as_well(self):
+        """In its own process, since a window needs a QGuiApplication and the
+        rest of the suite holds a QCoreApplication."""
+        ran = subprocess.run([sys.executable, "-c", IN_A_WINDOW], cwd=ROOT, text=True,
+                             capture_output=True, timeout=60,
+                             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        self.assertEqual(ran.stdout.split(), ["back", "forward", "popup", "True", "back"],
+                         ran.stderr)
 
     def test_a_press_after_the_window_goes_reaches_nothing(self):
         bridge = self.Bridge()

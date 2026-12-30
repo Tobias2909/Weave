@@ -3498,6 +3498,10 @@ class Bridge(QObject):
         self.musicChanged.emit()
         self._set_status(f"Cookies now read from {self._get_cookie_choice()}")
 
+    def tidyPictures(self) -> None:
+        """Drop the pictures that are past their time or over the ceiling."""
+        self._run_cache_job(ImageCacheJob.TIDY)
+
     def _run_cache_job(self, what: str) -> None:
         if self._at_it(self._cache_job):
             return
@@ -3518,7 +3522,7 @@ class Bridge(QObject):
                             f"{imagecache.ceiling_label(self._ceiling_mb())} "
                             f"ceiling, kept for {self._cfg.image_days} days")
         self.cacheChanged.emit()
-        if what != ImageCacheJob.MEASURE:
+        if what in (ImageCacheJob.PRUNE, ImageCacheJob.CLEAR):
             self._set_status(f"{dropped} pictures dropped from the cache")
 
     @Slot(bool)

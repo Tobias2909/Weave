@@ -107,7 +107,7 @@ class Answer:
     content = payload
 
 
-imagecache.requests.get = lambda *a, **k: Answer()
+imagecache._get = lambda *a, **k: Answer()
 imagecache.MAX_EDGE = 8
 url = "https://example.invalid/big.png"
 with tempfile.TemporaryDirectory() as folder:
@@ -185,7 +185,7 @@ with tempfile.TemporaryDirectory() as folder:
     said = []
     reporter.missing.connect(said.append)
     marker = imagecache.path_for(root, gone).with_suffix(imagecache.FAIL_SUFFIX)
-    imagecache.requests.get = answering(Missing)
+    imagecache._get = answering(Missing)
 
     imagecache._Response(gone, root, 3600, reporter).run()
     print("firstasked", len(asked))
@@ -205,7 +205,7 @@ with tempfile.TemporaryDirectory() as folder:
     # Past the long window the picture is worth one more try, and one that
     # answers clears the marker rather than leaving it to expire again.
     age(marker, imagecache.MISSING_AGAIN_S)
-    imagecache.requests.get = answering(Found)
+    imagecache._get = answering(Found)
     imagecache._Response(gone, root, 3600, reporter).run()
     print("fifthasked", len(asked))
     print("marker", marker.exists())
@@ -221,7 +221,7 @@ with tempfile.TemporaryDirectory() as folder:
         content = b""
 
 
-    imagecache.requests.get = answering(Broken)
+    imagecache._get = answering(Broken)
     before = len(asked)
     imagecache._Response(other, root, 3600, reporter).run()
     print("othersaid", len(said))
@@ -315,7 +315,7 @@ def source(name):
 
 with tempfile.TemporaryDirectory() as folder:
     engine = QQmlEngine()
-    imagecache.install(engine, Path(folder) / "images", 64, 1)
+    imagecache.install(engine, Path(folder) / "images", 1)
     made = QQmlComponent(engine)
     made.setData(b"import QtQuick\\nItem { Image { } Image { } }", QUrl("file:///probe.qml"))
     holder = made.create()
@@ -935,7 +935,7 @@ now = int(time.time() // imagecache.LIVE_PICTURE_S)
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder) / "images"
     kept = imagecache.path_for(root, frame)
-    imagecache.requests.get = answering(Found)
+    imagecache._get = answering(Found)
 
     imagecache._Response(f"{frame}{imagecache.LIVE_MARK}{now}", root, 3600).run()
     print("first", len(asked), asked[-1] == frame, kept.exists())
@@ -949,7 +949,7 @@ with tempfile.TemporaryDirectory() as folder:
     print("older", len(asked))
 
     os.utime(kept, (earlier, earlier))
-    imagecache.requests.get = answering(Broken)
+    imagecache._get = answering(Broken)
     imagecache.RETRY_AFTER_S = 0
     served = imagecache._Response(f"{frame}{imagecache.LIVE_MARK}{now}", root, 3600)
     served.run()

@@ -316,6 +316,21 @@ class TheChannelPicture(LooseCase):
         self.assertEqual(self.db.channel(STRANGER_KEY)["title"], "A stranger")
         self.assertEqual(self.db.counts()["loose"], 1)
 
+    def test_asking_again_writes_nothing_and_loses_nothing(self):
+        """Every opening of the page asks, and each channel was a commit."""
+        self.db.channels_named_in(self.db.RECOMMENDED)
+        self.db.set_channel_details(STRANGER_KEY, "A stranger", "https://a/av.jpg", None, 5)
+        before = self.db.conn.total_changes
+        self.assertEqual(self.db.channels_named_in(self.db.RECOMMENDED), [STRANGER_KEY])
+        self.assertEqual(self.db.conn.total_changes, before)
+        self.assertEqual(self.db.channel(STRANGER_KEY)["avatar_url"], "https://a/av.jpg")
+
+    def test_a_channel_followed_stays_followed(self):
+        self.db.add_channel(STRANGER_KEY, "youtube", STRANGER, "An older name")
+        self.db.channels_named_in(self.db.RECOMMENDED)
+        self.assertEqual([row["key"] for row in self.db.channels()], [STRANGER_KEY])
+        self.assertEqual(self.db.channel(STRANGER_KEY)["title"], "A stranger")
+
     def test_a_channel_with_no_picture_is_named_as_needing_one(self):
         self.assertEqual(self.db.channels_missing_picture([STRANGER_KEY]), [STRANGER_KEY])
 

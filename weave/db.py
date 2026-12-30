@@ -1031,15 +1031,28 @@ class Database:
         history is exactly the list left out here: measured, it names no
         channel at all.
         """
-        rows = self.conn.execute(
-            "SELECT DISTINCT channel_ext_id, channel_name FROM cached_videos "
-            "WHERE kind=? AND channel_ext_id IS NOT NULL", (kind,))
-        keys = []
+        # One statement, and only where it says something new. Each channel
+        # written on its own was a commit apiece, on every opening of the page.
+        with self.conn as conn:
+            conn.execute(
+                "INSERT INTO channels(key, platform, ext_id, title, added_at, tracked, in_all) "
+                "SELECT 'yt:' || channel_ext_id, 'youtube', channel_ext_id, MAX(channel_name), "
+                "       ?, 0, 0 "
+                "FROM cached_videos WHERE kind=? AND channel_ext_id IS NOT NULL "
+                "GROUP BY channel_ext_id "
+                "ON CONFLICT(key) DO UPDATE SET title=excluded.title "
+                "WHERE excluded.title IS NOT NULL AND channels.title IS NOT excluded.title",
+                (int(time.time()), kind))
+            rows = conn.execute(
+                "SELECT DISTINCT 'yt:' || v.channel_ext_id AS key, v.channel_ext_id AS ext_id, "
+                "       c.title AS title "
+                "FROM cached_videos v JOIN channels c ON c.key = 'yt:' || v.channel_ext_id "
+                "WHERE v.kind=?", (kind,)).fetchall()
         for row in rows:
-            key = f"yt:{row['channel_ext_id']}"
-            self.remember_channel(key, "youtube", row["channel_ext_id"], row["channel_name"])
-            keys.append(key)
-        return keys
+            if not row["title"]:
+                # This list does not say what it is called. Another may.
+                self.remember_channel(row["key"], "youtube", row["ext_id"])
+        return [row["key"] for row in rows]
 
     def channels_missing_picture(self, keys: list[str]) -> list[str]:
         """Which of these channels still have no picture to show."""
