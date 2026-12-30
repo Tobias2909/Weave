@@ -12,7 +12,7 @@ import re
 import unittest
 from pathlib import Path
 
-MAIN = Path(__file__).resolve().parent.parent / "weave" / "qml" / "Main.qml"
+QML = Path(__file__).resolve().parent.parent / "weave" / "qml"
 
 
 def block_named(text: str, name: str) -> str:
@@ -30,20 +30,18 @@ def block_named(text: str, name: str) -> str:
 
 class BothWatchesLetGo(unittest.TestCase):
     def setUp(self):
-        self.text = MAIN.read_text()
+        self.page = block_named((QML / "Main.qml").read_text(), "pressWatch")
+        self.bar = block_named((QML / "TopBar.qml").read_text(), "barPressWatch")
 
     def test_the_watch_over_the_page(self):
-        self.assertIn("root.letGoOfTyping(point.scenePosition)",
-                      block_named(self.text, "pressWatch"))
+        self.assertIn("root.letGoOfTyping(point.scenePosition)", self.page)
 
     def test_the_watch_over_the_bar(self):
-        self.assertIn("root.letGoOfTyping(point.scenePosition)",
-                      block_named(self.text, "barPressWatch"))
+        self.assertIn("host.letGoOfTyping(point.scenePosition)", self.bar)
 
     def test_neither_takes_the_press_for_itself(self):
         # A watch that grabbed the press would take it from the card under it.
-        for name in ("pressWatch", "barPressWatch"):
-            block = block_named(self.text, name)
+        for name, block in (("pressWatch", self.page), ("barPressWatch", self.bar)):
             self.assertIn("PointHandler", block)
             self.assertIsNone(re.search(r"\bMouseArea\b|\bTapHandler\b|grabPermissions", block),
                               name)
