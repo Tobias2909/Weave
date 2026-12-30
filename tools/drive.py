@@ -531,7 +531,7 @@ class Smoke:
                    and abs(bottom - read(video_part, "height")) < 1
                    and abs(video_part.mapToItem(stage_item, 0, read(video_part, "height")).y()
                            - read(stage_item, "height")) < 1
-                   and read(area, "y") > read(box, "y"),
+                   and area.mapToItem(box, 0, 0).y() > 0,
                    f"ends at {bottom:.0f} of {read(video_part, 'height'):.0f}")
         # A notch of the wheel is three lines here, not the grid's step.
         glide = [child for child in window.findChildren(QObject)
@@ -1029,6 +1029,17 @@ class Smoke:
                    not read(more, "visible"))
         bridge._now_comments, bridge._now_threads, bridge._now_busy = held_threads
         bridge.nowChanged.emit()
+        # Pressed twice, the small picture is the way back and nothing more:
+        # the second press used to land on the big one and fill the screen.
+        from PySide6.QtCore import QPointF
+        from PySide6.QtTest import QTest
+
+        middle = shown.mapToScene(QPointF(read(shown, "width") / 2, read(shown, "height") / 2))
+        QTest.mouseDClick(window, Qt.LeftButton, Qt.NoModifier, middle.toPoint())
+        settle(0.6)
+        self.check("two presses on the small picture go back to the video and no further",
+                   read(page, "tab") == "video" and not read(window, "cinema"),
+                   f"tab {read(page, 'tab')}, filled {read(window, 'cinema')}")
         self.followed_words(bridge, window, tabs[2], shown)
         call(tabs[0], "clicked")
         settle(0.9)
@@ -1079,12 +1090,15 @@ class Smoke:
             return (abs(read(shown, "width") - read(rest, "width")) < 1
                     and read(shown, "scale") == 1
                     and abs(place.x() - home.x()) < 1 and abs(place.y() - home.y()) < 1)
-        wait_until(at_rest, 2.0)
+        # The picture may be in place already, and then only the fade is left.
+        sung, words = find(window, "nowPlayingSung"), find(window, "nowPlayingWords")
+        wait_until(lambda: at_rest() and read(sung, "opacity") == 1
+                   and read(words, "opacity") == 0, 2.0)
         self.check("the Lyrics tab keeps the picture where the Video tab has it",
                    at_rest(), f"{read(shown, 'width')} of {read(rest, 'width')} at scale "
                               f"{read(shown, 'scale')}")
         self.check("with the line being sung under it and the next one smaller",
-                   read(find(window, "nowPlayingSung"), "visible") is True
+                   read(sung, "visible") is True
                    and read(line, "text") == "First line of the walk"
                    and read(after, "text") == "Second line of the walk"
                    and read(after, "font").pixelSize() < read(line, "font").pixelSize()
@@ -1092,8 +1106,7 @@ class Smoke:
                    > rest.mapToItem(ground, 0, read(rest, "height")).y(),
                    f"{read(line, 'text')!r} then {read(after, 'text')!r}")
         self.check("and the title and description out of the way",
-                   read(find(window, "nowPlayingWords"), "opacity") == 0
-                   and not read(find(window, "nowPlayingWords"), "enabled"))
+                   read(words, "opacity") == 0 and not read(words, "enabled"))
         grew = []
         line.scaleChanged.connect(lambda: grew.append(line.scale()))
         audio._pos = 10.0

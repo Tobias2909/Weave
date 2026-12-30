@@ -15,6 +15,9 @@ Item {
     id: page
     objectName: "watchingView"
 
+    // What is known about it. Read once: every read builds it again.
+    readonly property var detail: App.watchDetail
+
     readonly property bool wanted: App.viewKind === "watching"
     property bool everShown: false
     onWantedChanged: {
@@ -359,7 +362,7 @@ Item {
                         id: frameSlot
                         objectName: "watchingFrameSlot"
                         readonly property real spare: words.visible
-                            ? videoPart.height - words.height - middle.spacing - descriptionArea.reserve
+                            ? videoPart.height - words.height - middle.spacing - descriptionBox.reserve
                             : videoPart.height
                         readonly property real room: Math.min(videoPart.width,
                                                               Math.max(90, spare) * 16 / 9)
@@ -383,7 +386,7 @@ Item {
                                 id: avatar
                                 objectName: "watchingAvatar"
                                 readonly property string face:
-                                    App.watchDetail.channelAvatar ? App.watchDetail.channelAvatar : ""
+                                    page.detail.channelAvatar ? page.detail.channelAvatar : ""
                                 width: height
                                 height: Math.max(40, Math.min(96, titleRow.height
                                                  + channelLine.height + factsLine.height
@@ -449,8 +452,8 @@ Item {
                                     width: parent.width
                                     visible: text !== ""
                                     text: Video.track.channel ? Video.track.channel
-                                                              : (App.watchDetail.channelTitle
-                                                                 ? App.watchDetail.channelTitle : "")
+                                                              : (page.detail.channelTitle
+                                                                 ? page.detail.channelTitle : "")
                                     color: leadsTo !== "" && channelHover.hovered
                                            ? Theme.colors.text : Theme.colors.textMuted
                                     font.pixelSize: 13
@@ -476,7 +479,7 @@ Item {
                                     visible: text !== ""
                                     text: {
                                         var bits = []
-                                        var d = App.watchDetail
+                                        var d = page.detail
                                         if (Video.waiting) {
                                             if (d.startsText)
                                                 bits.push("Starts " + d.startsText)
@@ -508,85 +511,20 @@ Item {
                     }
                 }
 
-                SmoothScroll {
-                    flickable: descriptionArea
-                    step: Math.round(3 * descriptionLines.lineSpacing)
-                }
-
-                Rectangle {
+                DescriptionBox {
                     id: descriptionBox
-                    objectName: "watchingDescriptionBox"
-                    readonly property real pad: 8
-                    visible: descriptionArea.writing !== "" && words.visible
+                    stem: "watching"
+                    writing: page.detail.descriptionText ? page.detail.descriptionText : ""
+                    wanted: words.visible
                     x: middle.x
-                    y: middle.y + middle.height + descriptionArea.gap
+                    y: middle.y + middle.height + gap
                     width: middle.width
-                    height: Math.min(Math.max(0, videoPart.height - y),
-                                     description.height + 2 * pad)
-                    radius: 8
-                    color: Theme.wash(Theme.colors.text, 0.06)
-                }
-
-                Flickable {
-                    id: descriptionArea
-                    objectName: "watchingDescriptionArea"
-                    readonly property string writing: App.watchDetail.descriptionText
-                                                      ? App.watchDetail.descriptionText : ""
-                    readonly property real reserve: writing !== "" && words.visible
-                        ? gap + 2 * descriptionBox.pad + 2 * descriptionLines.lineSpacing : 0
-                    readonly property real gap: 8
-                    visible: descriptionBox.visible
-                    x: descriptionBox.x + descriptionBox.pad
-                    y: descriptionBox.y + descriptionBox.pad
-                    width: descriptionBox.width - 2 * descriptionBox.pad
-                    height: Math.max(0, descriptionBox.height - 2 * descriptionBox.pad)
-                    contentWidth: width
-                    contentHeight: description.height
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                    FontMetrics {
-                        id: descriptionLines
-                        font.pixelSize: description.font.pixelSize
-                    }
+                    room: videoPart.height - y
+                    onSeekRequested: (seconds) => Video.seekTo(seconds)
 
                     Connections {
                         target: Video
-                        function onTrackChanged() { descriptionArea.contentY = 0 }
-                    }
-
-                    Label {
-                        id: description
-                        objectName: "watchingDescription"
-                        width: descriptionArea.width - 10
-                        text: descriptionArea.writing
-                        color: Theme.colors.text
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                        textFormat: Text.StyledText
-                        linkColor: Theme.colors.accent
-
-                        // An address opens in the browser and a time goes to
-                        // that point in the video, as under a video on YouTube.
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton
-                            property string link: ""
-                            onPositionChanged: function (mouse) {
-                                link = description.linkAt(mouse.x, mouse.y)
-                            }
-                            onExited: link = ""
-                            cursorShape: link !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: function (mouse) {
-                                var here = description.linkAt(mouse.x, mouse.y)
-                                if (here.indexOf("weave-seek:") === 0)
-                                    Video.seekTo(parseInt(here.slice(11)))
-                                else if (here !== "")
-                                    App.openLink(here)
-                            }
-                        }
+                        function onTrackChanged() { descriptionBox.toTop() }
                     }
                 }
             }
@@ -611,105 +549,21 @@ Item {
                     height: 180
                 }
 
-                Column {
+                TabHeading {
                     id: heading
+                    stem: "watching"
                     anchors.left: miniSlot.right
                     anchors.leftMargin: 18
                     anchors.right: parent.right
                     y: 4
-                    spacing: 6
-
-                    Row {
-                        spacing: 10
-
-                        Label {
-                            textFormat: Text.PlainText
-                            text: page.tab === "recommended" ? "Recommended for" : "Comments on"
-                            color: Theme.colors.textMuted
-                            font.pixelSize: 12
-                        }
-
-                        BusyWord {
-                            objectName: "watchingBusy"
-                            visible: page.tab === "recommended" ? App.companionBusy
-                                                                : App.watchBusy !== ""
-                            text: page.tab === "recommended" ? "Asking YouTube"
-                                                             : "Reading the comments"
-                        }
-                    }
-
-                    Label {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: Video.track.title ? Video.track.title : ""
-                        color: Theme.colors.text
-                        font.pixelSize: 19
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        visible: text !== ""
-                        text: Video.track.channel ? Video.track.channel : ""
-                        color: Theme.colors.textMuted
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-
-                    Item { width: 1; height: 6; visible: page.tab === "recommended" }
-
-                    // The chips YouTube offers beside the video, the mix
-                    // first. The one picked is the same one the companion
-                    // page and the music page remember.
-                    Flow {
-                        objectName: "watchingChips"
-                        visible: page.tab === "recommended"
-                        width: parent.width
-                        spacing: 8
-
-                        Repeater {
-                            model: App.watchRecommendedChips
-
-                            Rectangle {
-                                id: chip
-                                required property var modelData
-                                height: 30
-                                radius: 15
-                                width: chipWords.implicitWidth + 28
-                                color: modelData.chosen ? Theme.wash(Theme.colors.accent, 0.26)
-                                       : (chipHover.hovered ? Theme.wash(Theme.colors.accent, 0.16)
-                                                            : Theme.colors.surfaceRaised)
-                                border.width: 1
-                                border.color: modelData.chosen || chipHover.hovered
-                                              ? Theme.wash(Theme.colors.accent, 0.6)
-                                              : Theme.colors.border
-
-                                Label {
-                                    id: chipWords
-                                    textFormat: Text.PlainText
-                                    anchors.centerIn: parent
-                                    text: chip.modelData.label
-                                    color: Theme.colors.text
-                                    font.pixelSize: 12
-                                    font.weight: chip.modelData.chosen ? Font.DemiBold
-                                                                       : Font.Normal
-                                }
-
-                                HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: App.chooseCompanionChip(chip.modelData.label) }
-                            }
-                        }
-
-                        FlatButton {
-                            objectName: "watchingRefresh"
-                            visible: App.watchRecommendedChips.length > 1
-                            height: 30
-                            text: "Refresh"
-                            onClicked: App.refreshCompanion()
-                        }
-                    }
+                    about: page.tab === "recommended" ? "Recommended for" : "Comments on"
+                    title: Video.track.title ? Video.track.title : ""
+                    by: Video.track.channel ? Video.track.channel : ""
+                    offers: page.tab === "recommended"
+                    chips: App.watchRecommendedChips
+                    asking: page.tab === "recommended"
+                            ? (App.companionBusy ? "Asking YouTube" : "")
+                            : (App.watchBusy !== "" ? "Reading the comments" : "")
                 }
 
                 // Under the picture and the heading, whichever reaches lower.
@@ -721,134 +575,36 @@ Item {
                     height: Math.max(0, parent.height - y)
 
                     // ---- Recommended ------------------------------------
-                    Rectangle {
-                        objectName: "watchingRecommendedNote"
-                        visible: page.tab === "recommended" && App.watchRecommendedNote !== ""
-                        width: parent.width
-                        height: visible ? noteWords.implicitHeight + 16 : 0
-                        radius: 6
-                        color: Theme.colors.surfaceRaised
-                        border.width: 1
-                        border.color: Theme.colors.border
-
-                        Label {
-                            id: noteWords
-                            textFormat: Text.PlainText
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: 10
-                            text: App.watchRecommendedNote
-                            color: Theme.colors.text
-                            font.pixelSize: 12
-                            wrapMode: Text.Wrap
-                        }
-                    }
-
-                    GridView {
-                        id: tileGrid
-                        objectName: "watchingRecommended"
+                    SuggestionGrid {
+                        stem: "watching"
                         visible: page.tab === "recommended"
                         anchors.fill: parent
-                        anchors.topMargin: App.watchRecommendedNote !== "" ? 60 : 0
-                        clip: true
-                        model: App.watchRecommended
-                        readonly property int gap: 12
-                        readonly property int columns:
-                            Math.max(2, Math.floor((width + gap) / (250 + gap)))
-                        cellWidth: Math.floor(width / columns)
-                        cellHeight: Math.round((cellWidth - gap) * 9 / 16) + gap
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                        delegate: Item {
-                            id: cell
-                            objectName: "watchingTile"
-                            required property var modelData
-                            required property int index
-                            width: tileGrid.cellWidth
-                            height: tileGrid.cellHeight
-
-                            // A press plays it now, the way a card pressed
-                            // while a video plays does: straight after this
-                            // one, which stays above it as played.
-                            VideoTile {
-                                width: cell.width - tileGrid.gap
-                                height: cell.height - tileGrid.gap
-                                key: cell.modelData.key
-                                title: cell.modelData.title
-                                channel: cell.modelData.channel
-                                picture: cell.modelData.picture
-                                duration: cell.modelData.duration
-                                queued: App.watchQueued.indexOf(cell.modelData.key) >= 0
-                                channelLeads: cell.modelData.channelId !== ""
-                                onChannelChosen: App.openChannel("yt:" + cell.modelData.channelId)
-                                onChosen: App.playWatchRecommended(cell.index)
-                                onAskedFor: page.tileMenuRequested(cell.index, cell.modelData.key)
-                            }
-                        }
-                    }
-
-                    SmoothScroll {
-                        flickable: tileGrid
-                        step: tileGrid.cellHeight * App.scrollRowsPerNotch
+                        note: App.watchRecommendedNote
+                        tiles: App.watchRecommended
+                        queued: App.watchQueued
+                        // A press plays it now, the way a card pressed while a video
+                        // plays does: straight after this one, which stays above it as
+                        // played.
+                        onChosen: (index) => App.playWatchRecommended(index)
+                        onAskedFor: (index, key) => page.tileMenuRequested(index, key)
                     }
 
                     // ---- Comments ---------------------------------------
-                    //
-                    // A column rather than a list view, the way the music
-                    // page draws them: more comments arrive as a whole new
-                    // answer, and a list view goes back to its top for one.
-                    Flickable {
+                    CommentColumn {
                         id: commentArea
                         objectName: "watchingComments"
                         visible: page.tab === "comments"
-                        width: Math.min(parent.width, 860)
-                        height: parent.height
-                        clip: true
-                        contentWidth: width
-                        contentHeight: commentColumn.height
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        watching: true
+                        comments: App.watchComments
+                        busy: App.watchBusy
+                        more: App.watchCommentsMore
+                        moreName: "watchingMoreComments"
+                        onMoreRequested: App.loadMoreWatchComments()
 
-                        // A different video's comments are read from the top.
+                        // Another one's comments are read from the top.
                         Connections {
                             target: Video
                             function onTrackChanged() { commentArea.contentY = 0 }
-                        }
-
-                        Column {
-                            id: commentColumn
-                            width: commentArea.width - 14
-                            spacing: 12
-
-                            Label {
-                                textFormat: Text.PlainText
-                                visible: App.watchComments.length === 0 && App.watchBusy === ""
-                                text: "Nothing here"
-                                color: Theme.colors.textMuted
-                                font.pixelSize: 12
-                            }
-
-                            Repeater {
-                                model: App.watchComments
-                                CommentThread {
-                                    required property var modelData
-                                    width: commentColumn.width
-                                    comment: modelData
-                                    watching: true
-                                }
-                            }
-
-                            FlatButton {
-                                objectName: "watchingMoreComments"
-                                visible: App.watchCommentsMore
-                                enabled: App.watchBusy === ""
-                                text: App.watchBusy === "comments" ? "Loading" : "Show more"
-                                onClicked: App.loadMoreWatchComments()
-                            }
-
-                            Item { width: 1; height: 4 }
                         }
                     }
 

@@ -89,59 +89,20 @@ Item {
                 Repeater {
                     model: App.companionChips
 
-                    Rectangle {
-                        id: chip
+                    Chip {
                         required property var modelData
-                        height: 30
-                        radius: 15
-                        width: chipWords.implicitWidth + 28
-                        color: modelData.chosen ? Theme.wash(Theme.colors.accent, 0.26)
-                               : (chipHover.hovered ? Theme.wash(Theme.colors.accent, 0.16)
-                                                    : Theme.colors.surfaceRaised)
-                        border.width: 1
-                        border.color: modelData.chosen || chipHover.hovered
-                                      ? Theme.wash(Theme.colors.accent, 0.6) : Theme.colors.border
-
-                        Label {
-                            id: chipWords
-                            textFormat: Text.PlainText
-                            anchors.centerIn: parent
-                            text: chip.modelData.label
-                            color: Theme.colors.text
-                            font.pixelSize: 12
-                            font.weight: chip.modelData.chosen ? Font.DemiBold : Font.Normal
-                        }
-
-                        HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: App.chooseCompanionChip(chip.modelData.label) }
+                        words: modelData.label
+                        chosen: modelData.chosen === true
+                        onPressed: App.chooseCompanionChip(modelData.label)
                     }
                 }
             }
 
-            // Said on a raised ground, since a muted line over the bright
-            // corner of a gradient theme cannot be read.
-            Rectangle {
+            RaisedNote {
                 objectName: "companionNote"
-                visible: App.companionNote !== ""
+                text: App.companionNote
                 Layout.fillWidth: true
-                Layout.preferredHeight: noteWords.implicitHeight + 16
-                radius: 6
-                color: Theme.colors.surfaceRaised
-                border.width: 1
-                border.color: Theme.colors.border
-
-                Label {
-                    id: noteWords
-                    textFormat: Text.PlainText
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.margins: 10
-                    text: App.companionNote
-                    color: Theme.colors.text
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
+                Layout.preferredHeight: implicitHeight
             }
 
             GridView {

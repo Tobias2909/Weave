@@ -18,7 +18,6 @@ Item {
     // What can be taken hold of. The row the grip sits in, unless told
     // otherwise.
     property Item row: parent
-    readonly property bool active: dragger.active
     // How many moves the held row was told about, for the trace. A row held
     // while the pointer went somewhere else hears of few of them.
     property int moves: 0

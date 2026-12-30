@@ -246,9 +246,6 @@ Rectangle {
                     font.weight: Font.DemiBold
                 }
 
-                // Everything but the song playing, so a list thrown together
-                // for one evening can be started over without taking the song
-                // on now away with it.
                 // The whole queue, the song playing too, kept as a box for
                 // another evening.
                 FlatButton {
@@ -266,6 +263,9 @@ Rectangle {
                     onClicked: bar.saveQueueRequested()
                 }
 
+                // Everything but the song playing, so a list thrown together
+                // for one evening can be started over without taking the song
+                // on now away with it.
                 FlatButton {
                     id: queueClearButton
                     objectName: "queueClearButton"

@@ -14,6 +14,9 @@ Item {
     id: page
     objectName: "nowPlayingView"
 
+    // What is known about it. Read once: every read builds it again.
+    readonly property var detail: App.nowDetail
+
     // Wanted, rather than shown. The page stays drawn for as long as it takes
     // to drop back into the bar, or leaving it would be a disappearance rather
     // than a movement.
@@ -215,9 +218,6 @@ Item {
     // counted as read, so nothing was asked and the tab stayed empty.
 
     RowLayout {
-        // Not "row": a property somewhere else in this file is called that,
-        // and a property that shares the name of an id loses to it. There is
-        // a test that says so.
         id: pageRow
         anchors.fill: parent
         // Right to the edges when the screen is filled. A margin there is a
@@ -308,7 +308,7 @@ Item {
                         // one never shrinks the picture, and scrolling it moves
                         // nothing above it.
                         readonly property real spare: words.visible
-                            ? videoPart.height - words.height - middle.spacing - descriptionArea.reserve
+                            ? videoPart.height - words.height - middle.spacing - descriptionBox.reserve
                             : videoPart.height
                         readonly property real room: Math.min(videoPart.width,
                                                               Math.max(90, spare) * 16 / 9)
@@ -374,8 +374,8 @@ Item {
                                 // this visible and held a round hole open beside
                                 // every song whose channel is a stranger.
                                 readonly property string face:
-                                    App.nowDetail.channelAvatar
-                                    ? App.nowDetail.channelAvatar : ""
+                                    page.detail.channelAvatar
+                                    ? page.detail.channelAvatar : ""
                                 visible: face !== ""
                                 source: face
                             }
@@ -551,8 +551,8 @@ Item {
                                     // which is how an ordinary video played as
                                     // music gets a line here.
                                     text: Audio.track.artist ? Audio.track.artist
-                                                             : (App.nowDetail.artistText
-                                                                ? App.nowDetail.artistText : "")
+                                                             : (page.detail.artistText
+                                                                ? page.detail.artistText : "")
                                     color: leadsTo !== "" && artistHover.hovered
                                            ? Theme.colors.text : Theme.colors.textMuted
                                     font.pixelSize: 13
@@ -591,7 +591,7 @@ Item {
                                     visible: text !== ""
                                     text: {
                                         var bits = []
-                                        var d = App.nowDetail
+                                        var d = page.detail
                                         if (d.channelTitle)
                                             bits.push(d.channelTitle)
                                         if (d.viewsText)
@@ -619,7 +619,7 @@ Item {
                                     visible: text !== ""
                                     text: {
                                         var bits = []
-                                        var d = App.nowDetail
+                                        var d = page.detail
                                         if (d.albumText)
                                             bits.push(d.albumText)
                                         if (d.commentsText)
@@ -709,111 +709,22 @@ Item {
                     }
                 }
 
-                // What was written under the video, in the same call that found
-                // the address. All of it, in room of its own from under the words
-                // to the foot of the page, scrolling there when there is more
-                // than fits. The picture, the title and the facts stand still
-                // while it scrolls, because none of them is inside it.
-                // Three lines a notch. The page's own step is sized for a grid of
-                // cards and sent a room this small past most of what it holds.
-                SmoothScroll {
-                    flickable: descriptionArea
-                    step: Math.round(3 * descriptionLines.lineSpacing)
-                }
-
-                // In the same lighter box the panel beside the feed draws its
-                // description in, so the two read as one thing. As tall as the
-                // words and no taller, down to the foot of the page at most.
-                Rectangle {
+                DescriptionBox {
                     id: descriptionBox
-                    objectName: "nowPlayingDescriptionBox"
-                    readonly property real pad: 8
-                    visible: descriptionArea.writing !== "" && words.visible
-                    opacity: words.opacity
-                    x: middle.x
-                    y: middle.y + middle.height + descriptionArea.gap
-                    width: middle.width
-                    height: Math.min(Math.max(0, videoPart.height - y),
-                                     description.height + 2 * pad)
-                    radius: 8
-                    color: Theme.wash(Theme.colors.text, 0.06)
-                }
-
-                Flickable {
-                    id: descriptionArea
-                    objectName: "nowPlayingDescriptionArea"
-                    readonly property string writing: App.nowDetail.descriptionText
-                                                      ? App.nowDetail.descriptionText : ""
-                    // What the picture leaves for it however long it is: the gap
-                    // above, the box's own edges and two lines, which is what it
-                    // always had at rest.
-                    readonly property real reserve: writing !== "" && words.visible
-                        ? gap + 2 * descriptionBox.pad + 2 * descriptionLines.lineSpacing : 0
-                    readonly property real gap: 8
-                    visible: descriptionBox.visible
+                    stem: "nowPlaying"
+                    writing: page.detail.descriptionText ? page.detail.descriptionText : ""
+                    wanted: words.visible
                     opacity: words.opacity
                     enabled: words.enabled
-                    x: descriptionBox.x + descriptionBox.pad
-                    y: descriptionBox.y + descriptionBox.pad
-                    width: descriptionBox.width - 2 * descriptionBox.pad
-                    height: Math.max(0, descriptionBox.height - 2 * descriptionBox.pad)
-                    contentWidth: width
-                    contentHeight: description.height
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    x: middle.x
+                    y: middle.y + middle.height + gap
+                    width: middle.width
+                    room: videoPart.height - y
+                    onSeekRequested: (seconds) => Audio.seekTo(seconds)
 
-                    FontMetrics {
-                        id: descriptionLines
-                        font.pixelSize: description.font.pixelSize
-                    }
-
-                    // A different song is a different description, read from the
-                    // top rather than from wherever the last one was left.
                     Connections {
                         target: Audio
-                        function onTrackChanged() { descriptionArea.contentY = 0 }
-                    }
-
-                    Label {
-                        id: description
-                        objectName: "nowPlayingDescription"
-                        // Short of the scroll bar, so the last word of a line is
-                        // never under it.
-                        width: descriptionArea.width - 10
-                        text: descriptionArea.writing
-                        color: Theme.colors.text
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                        // Already markup when it arrives, addresses and all, and
-                        // always markup even when there is nothing in it to press.
-                        // Told once rather than switched between two formats,
-                        // which would lay the page out again on every song.
-                        textFormat: Text.StyledText
-                        linkColor: Theme.colors.accent
-
-                        // An address opens in the browser and a time in the text
-                        // goes to that point in the song, the way both do under a
-                        // video on YouTube.
-                        MouseArea {
-                            id: descriptionPress
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton
-                            property string link: ""
-                            onPositionChanged: function (mouse) {
-                                link = description.linkAt(mouse.x, mouse.y)
-                            }
-                            onExited: link = ""
-                            cursorShape: link !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: function (mouse) {
-                                var here = description.linkAt(mouse.x, mouse.y)
-                                if (here.indexOf("weave-seek:") === 0)
-                                    Audio.seekTo(parseInt(here.slice(11)))
-                                else if (here !== "")
-                                    App.openLink(here)
-                            }
-                        }
+                        function onTrackChanged() { descriptionBox.toTop() }
                     }
                 }
 
@@ -1021,107 +932,24 @@ Item {
                     height: 180
                 }
 
-                Column {
+                TabHeading {
                     id: heading
+                    stem: "nowPlaying"
                     anchors.left: miniSlot.right
                     anchors.leftMargin: 18
                     anchors.right: parent.right
                     y: 4
-                    spacing: 6
-
-                    Row {
-                        spacing: 10
-
-                        Label {
-                            textFormat: Text.PlainText
-                            text: page.tab === "recommended" ? "Recommended for"
-                                  : (page.tab === "words" ? "Lyrics of" : "Comments on")
-                            color: Theme.colors.textMuted
-                            font.pixelSize: 12
-                        }
-
-                        BusyWord {
-                            objectName: "nowPlayingBusy"
-                            visible: page.tab === "recommended" ? App.companionBusy
-                                                                : App.nowBusy !== ""
-                            text: page.tab === "recommended" ? "Asking YouTube"
-                                  : (App.nowBusy === "comments" ? "Reading the comments"
-                                                                : "Reading")
-                        }
-                    }
-
-                    Label {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        text: Audio.track.title ? Audio.track.title : ""
-                        color: Theme.colors.text
-                        font.pixelSize: 19
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        textFormat: Text.PlainText
-                        width: parent.width
-                        visible: text !== ""
-                        text: Audio.track.artist ? Audio.track.artist : ""
-                        color: Theme.colors.textMuted
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-
-                    Item { width: 1; height: 6; visible: page.tab === "recommended" }
-
-                    // The chips YouTube offers beside the video, the mix
-                    // first. The one picked is remembered, the same one the
-                    // companion page remembers.
-                    Flow {
-                        objectName: "nowPlayingChips"
-                        visible: page.tab === "recommended"
-                        width: parent.width
-                        spacing: 8
-
-                        Repeater {
-                            model: App.nowRecommendedChips
-
-                            Rectangle {
-                                id: chip
-                                required property var modelData
-                                height: 30
-                                radius: 15
-                                width: chipWords.implicitWidth + 28
-                                color: modelData.chosen ? Theme.wash(Theme.colors.accent, 0.26)
-                                       : (chipHover.hovered ? Theme.wash(Theme.colors.accent, 0.16)
-                                                            : Theme.colors.surfaceRaised)
-                                border.width: 1
-                                border.color: modelData.chosen || chipHover.hovered
-                                              ? Theme.wash(Theme.colors.accent, 0.6)
-                                              : Theme.colors.border
-
-                                Label {
-                                    id: chipWords
-                                    textFormat: Text.PlainText
-                                    anchors.centerIn: parent
-                                    text: chip.modelData.label
-                                    color: Theme.colors.text
-                                    font.pixelSize: 12
-                                    font.weight: chip.modelData.chosen ? Font.DemiBold
-                                                                       : Font.Normal
-                                }
-
-                                HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: App.chooseCompanionChip(chip.modelData.label) }
-                            }
-                        }
-
-                        FlatButton {
-                            objectName: "nowPlayingRefresh"
-                            visible: App.nowRecommendedChips.length > 1
-                            height: 30
-                            text: "Refresh"
-                            onClicked: App.refreshCompanion()
-                        }
-                    }
+                    about: page.tab === "recommended" ? "Recommended for"
+                           : (page.tab === "words" ? "Lyrics of" : "Comments on")
+                    title: Audio.track.title ? Audio.track.title : ""
+                    by: Audio.track.artist ? Audio.track.artist : ""
+                    offers: page.tab === "recommended"
+                    chips: App.nowRecommendedChips
+                    asking: page.tab === "recommended"
+                            ? (App.companionBusy ? "Asking YouTube" : "")
+                            : (App.nowBusy === "" ? ""
+                               : (App.nowBusy === "comments" ? "Reading the comments"
+                                                             : "Reading"))
                 }
 
                 // Under the picture and the heading, whichever reaches lower.
@@ -1136,74 +964,15 @@ Item {
                     height: Math.max(0, parent.height - y)
 
                     // ---- Recommended ------------------------------------
-                    Rectangle {
-                        objectName: "nowPlayingRecommendedNote"
-                        visible: page.tab === "recommended" && App.nowRecommendedNote !== ""
-                        width: parent.width
-                        height: visible ? noteWords.implicitHeight + 16 : 0
-                        radius: 6
-                        color: Theme.colors.surfaceRaised
-                        border.width: 1
-                        border.color: Theme.colors.border
-
-                        Label {
-                            id: noteWords
-                            textFormat: Text.PlainText
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: 10
-                            text: App.nowRecommendedNote
-                            color: Theme.colors.text
-                            font.pixelSize: 12
-                            wrapMode: Text.Wrap
-                        }
-                    }
-
-                    GridView {
-                        id: tileGrid
-                        objectName: "nowPlayingRecommended"
+                    SuggestionGrid {
+                        stem: "nowPlaying"
                         visible: page.tab === "recommended"
                         anchors.fill: parent
-                        anchors.topMargin: App.nowRecommendedNote !== "" ? 60 : 0
-                        clip: true
-                        model: App.nowRecommended
-                        readonly property int gap: 12
-                        readonly property int columns:
-                            Math.max(2, Math.floor((width + gap) / (250 + gap)))
-                        cellWidth: Math.floor(width / columns)
-                        cellHeight: Math.round((cellWidth - gap) * 9 / 16) + gap
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-                        delegate: Item {
-                            id: cell
-                            objectName: "nowPlayingTile"
-                            required property var modelData
-                            required property int index
-                            width: tileGrid.cellWidth
-                            height: tileGrid.cellHeight
-
-                            VideoTile {
-                                width: cell.width - tileGrid.gap
-                                height: cell.height - tileGrid.gap
-                                key: cell.modelData.key
-                                title: cell.modelData.title
-                                channel: cell.modelData.channel
-                                picture: cell.modelData.picture
-                                duration: cell.modelData.duration
-                                queued: App.nowQueued.indexOf(cell.modelData.key) >= 0
-                                channelLeads: cell.modelData.channelId !== ""
-                                onChannelChosen: App.openChannel("yt:" + cell.modelData.channelId)
-                                onChosen: App.pressNowRecommended(cell.index)
-                                onAskedFor: page.cardMenuRequested(cell.index, cell.modelData.key)
-                            }
-                        }
-                    }
-
-                    SmoothScroll {
-                        flickable: tileGrid
-                        step: tileGrid.cellHeight * App.scrollRowsPerNotch
+                        note: App.nowRecommendedNote
+                        tiles: App.nowRecommended
+                        queued: App.nowQueued
+                        onChosen: (index) => App.pressNowRecommended(index)
+                        onAskedFor: (index, key) => page.cardMenuRequested(index, key)
                     }
 
                     // ---- Lyrics -----------------------------------------
@@ -1263,65 +1032,21 @@ Item {
                     }
 
                     // ---- Comments ---------------------------------------
-                    //
-                    // A column rather than a list view, the way the panel
-                    // beside the feed draws them. More comments arrive as a
-                    // whole new answer, and a list view handed a new answer
-                    // goes back to the top, away from the button that was
-                    // just pressed at the bottom. A column only grows.
-                    Flickable {
+                    CommentColumn {
                         id: commentArea
                         objectName: "nowPlayingComments"
                         visible: page.tab === "comments"
-                        width: Math.min(parent.width, 860)
-                        height: parent.height
-                        clip: true
-                        contentWidth: width
-                        contentHeight: commentColumn.height
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        song: true
+                        comments: App.nowComments
+                        busy: App.nowBusy
+                        more: App.nowCommentsMore
+                        moreName: "nowPlayingMoreComments"
+                        onMoreRequested: App.loadMoreNowComments()
 
-                        // A different song's comments are read from the top.
+                        // Another one's comments are read from the top.
                         Connections {
                             target: Audio
                             function onTrackChanged() { commentArea.contentY = 0 }
-                        }
-
-                        Column {
-                            id: commentColumn
-                            width: commentArea.width - 14
-                            spacing: 12
-
-                            Label {
-                                textFormat: Text.PlainText
-                                visible: App.nowComments.length === 0 && App.nowBusy === ""
-                                text: "Nothing here"
-                                color: Theme.colors.textMuted
-                                font.pixelSize: 12
-                            }
-
-                            Repeater {
-                                model: App.nowComments
-                                CommentThread {
-                                    required property var modelData
-                                    width: commentColumn.width
-                                    comment: modelData
-                                    song: true
-                                }
-                            }
-
-                            // Ten more threads a press. Gone once an answer
-                            // brings fewer than were asked for, which is all
-                            // of them.
-                            FlatButton {
-                                objectName: "nowPlayingMoreComments"
-                                visible: App.nowCommentsMore
-                                enabled: App.nowBusy === ""
-                                text: App.nowBusy === "comments" ? "Loading" : "Show more"
-                                onClicked: App.loadMoreNowComments()
-                            }
-
-                            Item { width: 1; height: 4 }
                         }
                     }
 
@@ -1469,8 +1194,12 @@ Item {
                     // press is a press of its own, so the music stopped
                     // anyway.
                     // Small in the corner of another tab, a press is the way
-                    // back to the video rather than a pause.
+                    // back to the video rather than a pause. The second press
+                    // of a pair begun there is part of going back, and fills
+                    // nothing.
+                    property bool onBig: false
                     onClicked: {
+                        onBig = !page.small
                         if (page.small)
                             page.choose("video")
                         else
@@ -1478,7 +1207,7 @@ Item {
                     }
                     onDoubleClicked: {
                         pressWait.stop()
-                        if (!page.small)
+                        if (onBig)
                             page.fullscreenToggled()
                     }
                     // Held down with the left button, it plays twice as fast

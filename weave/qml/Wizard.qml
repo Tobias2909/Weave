@@ -8,8 +8,9 @@ import QtQuick.Controls
 // it is used. Between them come the subscription list, Twitch, search
 // suggestions, the theme and where videos play.
 //
-// It stops appearing on its own once both of those are done, so the box in the
-// corner is for somebody who wants it gone before that.
+// It stops appearing on its own once a channel is followed and Twitch is
+// connected, so the box in the corner is for somebody who wants it gone before
+// that.
 Popup {
     id: root
     objectName: "wizard"
