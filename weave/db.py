@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 55
+SCHEMA_VERSION = 56
 
 # A Short is at most three minutes. Anything longer needs no further test.
 SHORTS_CEILING_S = 180
@@ -298,7 +298,15 @@ CREATE TABLE IF NOT EXISTS videos (
 );
 
 CREATE INDEX IF NOT EXISTS videos_published  ON videos (published_at DESC);
-CREATE INDEX IF NOT EXISTS videos_by_channel ON videos (channel_key);
+-- The date beside the channel, so when each channel last published, which every
+-- round of the poll asks, is read off the index alone.
+CREATE INDEX IF NOT EXISTS videos_by_channel_and_date ON videos (channel_key, published_at);
+-- Both are keyed by the list they are in first, and are asked for by the video
+-- alone whenever one that is in no feed is opened, named or filed.
+CREATE INDEX IF NOT EXISTS cached_by_video   ON cached_videos (ext_id);
+CREATE INDEX IF NOT EXISTS playlist_by_video ON playlist_items (ext_id);
+-- A video nothing here knows the channel of is matched to one by its name.
+CREATE INDEX IF NOT EXISTS channels_by_name  ON channels (title, platform);
 
 -- Who is live right now. Rewritten wholesale on every check rather than
 -- updated, because a channel going offline is the absence of a row and there
@@ -700,6 +708,9 @@ class Database:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
             row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
             was = int(row["value"]) if row else 0
+            if was and was < 56:
+                # The one with the date beside it answers everything this did.
+                conn.execute("DROP INDEX IF EXISTS videos_by_channel")
             if was and was < 53:
                 # Songs were once written to disk, and these said which and how
                 # much. Nothing is written any more, so nothing is left to say.
@@ -1720,7 +1731,7 @@ class Database:
         the video is also a row in the feed's own table."""
         return list(self.conn.execute(
             "SELECT g.ext_id, g.gone_at, v.title AS title "
-            "FROM gone_videos g LEFT JOIN videos v ON v.ext_id = g.ext_id "
+            "FROM gone_videos g LEFT JOIN videos v ON v.key = 'yt:' || g.ext_id "
             "ORDER BY g.gone_at DESC"))
 
     def forget_gone(self, ext_id: str = "") -> int:
@@ -1848,7 +1859,7 @@ class Database:
                    c.avatar_url AS avatar_url,
                    w.video_key IS NOT NULL AS watched
             FROM cached_videos r
-            LEFT JOIN channels c ON c.ext_id = r.channel_ext_id AND c.platform = 'youtube'
+            LEFT JOIN channels c ON c.key = 'yt:' || r.channel_ext_id
             LEFT JOIN watched w ON w.video_key = 'yt:' || r.ext_id
             WHERE r.ext_id = ?
             UNION ALL
@@ -1861,7 +1872,7 @@ class Database:
                    COALESCE(c.title, i.channel_name), c.avatar_url,
                    w.video_key IS NOT NULL
             FROM playlist_items i
-            LEFT JOIN channels c ON c.ext_id = i.channel_ext_id AND c.platform = 'youtube'
+            LEFT JOIN channels c ON c.key = 'yt:' || i.channel_ext_id
             LEFT JOIN watched w ON w.video_key = 'yt:' || i.ext_id
             WHERE i.ext_id = ?
             LIMIT 1
@@ -2371,7 +2382,8 @@ class Database:
                       LEFT JOIN watched w ON w.video_key = v.key
                      WHERE m.group_id = g.id AND w.video_key IS NULL
                        AND {NOT_A_SHORT} AND {STILL_THERE}
-                       AND {NOT_HIDDEN}) AS unwatched
+                       AND {NOT_HIDDEN}
+                       AND (v.members_only = 0 OR c.members_wanted = 1)) AS unwatched
             FROM groups g
             ORDER BY g.position, g.id
             """
@@ -2511,7 +2523,7 @@ class Database:
                     f"""
                     SELECT v.ext_id, v.title, c.title AS channel, v.duration_s, 1 AS rank
                     FROM videos v LEFT JOIN channels c ON c.key = v.channel_key
-                    WHERE v.platform = 'youtube' AND v.ext_id IN ({marks})
+                    WHERE v.key IN ({marks})
                     UNION ALL
                     SELECT ext_id, title, channel_name, duration_s, 2 FROM cached_videos
                     WHERE ext_id IN ({marks})
@@ -2522,7 +2534,7 @@ class Database:
                     SELECT ext_id, title, artist, duration_s, 4 FROM music_history
                     WHERE ext_id IN ({marks})
                     ORDER BY rank
-                    """, part * 4):
+                    """, [f"yt:{one}" for one in part] + part * 3):
                 if row["ext_id"] not in found and row["title"]:
                     found[row["ext_id"]] = {"title": row["title"],
                                             "channel": row["channel"] or "",
@@ -2744,7 +2756,7 @@ class Database:
     _FAVOURITE_MAKER = """
         COALESCE(
           (SELECT c.ext_id FROM videos v JOIN channels c ON c.key = v.channel_key
-            WHERE v.ext_id = music_history.ext_id AND c.platform = 'youtube'),
+            WHERE v.key = 'yt:' || music_history.ext_id AND c.platform = 'youtube'),
           (SELECT p.channel_ext_id FROM playlist_items p
             WHERE p.ext_id = music_history.ext_id AND p.channel_ext_id IS NOT NULL
               AND p.channel_ext_id <> '' LIMIT 1),
@@ -3129,16 +3141,20 @@ class Database:
                    r.members_only              AS members_only,
                    COALESCE(c.member_of, own.member_of, 0)          AS member_of
             FROM cached_videos r
-            LEFT JOIN channels c ON c.ext_id = r.channel_ext_id AND c.platform = 'youtube'
-            LEFT JOIN videos v ON v.ext_id = r.ext_id AND v.platform = 'youtube'
+            LEFT JOIN channels c ON c.key = 'yt:' || r.channel_ext_id
+            LEFT JOIN videos v ON v.key = 'yt:' || r.ext_id
             LEFT JOIN channels own ON own.key = v.channel_key
             -- What one small call said about a video nothing else here knows.
             -- Its name is matched against the channels already here as well,
             -- which is how such a card gets a picture: a channel can be known
             -- while a video of theirs from years ago is not.
             LEFT JOIN video_owners o ON o.ext_id = r.ext_id
-            LEFT JOIN channels named ON named.title = o.channel_name
-                                    AND named.platform = 'youtube'
+            -- Two channels can carry one name, and a card is one card, so the
+            -- one followed answers for it.
+            LEFT JOIN channels named ON named.key = (
+                SELECT n.key FROM channels n
+                WHERE n.title = o.channel_name AND n.platform = 'youtube'
+                ORDER BY n.tracked DESC, n.key LIMIT 1)
             LEFT JOIN watched w ON w.video_key = 'yt:' || r.ext_id
             WHERE r.kind = ?
               -- Taken out of sight by hand, the same as in the feed. A
@@ -3162,7 +3178,7 @@ class Database:
         return [row["ext_id"] for row in self.conn.execute(
             """
             SELECT r.ext_id FROM cached_videos r
-            LEFT JOIN videos v ON v.ext_id = r.ext_id AND v.platform = 'youtube'
+            LEFT JOIN videos v ON v.key = 'yt:' || r.ext_id
             LEFT JOIN video_owners o ON o.ext_id = r.ext_id
             WHERE r.kind = ?
               AND (r.channel_name IS NULL OR r.channel_name = '')
@@ -3674,7 +3690,7 @@ class Database:
                    i.members_only              AS members_only,
                    COALESCE(c.member_of, 0)    AS member_of
             FROM playlist_items i
-            LEFT JOIN channels c ON c.ext_id = i.channel_ext_id AND c.platform = 'youtube'
+            LEFT JOIN channels c ON c.key = 'yt:' || i.channel_ext_id
             LEFT JOIN watched w ON w.video_key = 'yt:' || i.ext_id
             WHERE i.playlist_id = ?
             ORDER BY i.position """ + direction + """
@@ -3781,13 +3797,15 @@ class Database:
             "ORDER BY position, id")]
 
     def unwatched_total(self) -> int:
-        """What the All row counts. Only videos from channels followed, since
-        those are the only ones All shows."""
+        """What the All row counts, which is what All shows: the videos of the
+        channels followed, without the ones gone from YouTube and the ones
+        behind a membership."""
         return int(self.conn.execute(
             "SELECT COUNT(*) FROM videos v "
             "JOIN channels c ON c.key = v.channel_key AND c.tracked = 1 AND c.in_all = 1 "
             "LEFT JOIN watched w ON w.video_key = v.key "
-            f"WHERE w.video_key IS NULL AND {NOT_A_SHORT} AND {NOT_HIDDEN}"
+            f"WHERE w.video_key IS NULL AND {NOT_A_SHORT} AND {STILL_THERE} "
+            f"AND {NOT_HIDDEN} AND v.members_only = 0"
         ).fetchone()[0])
 
     # What tells a stream from a video here. A stream that has ended keeps its
