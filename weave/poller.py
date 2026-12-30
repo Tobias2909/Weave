@@ -32,6 +32,7 @@ import traceback
 from collections.abc import Collection, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -208,6 +209,32 @@ def _wants_shorts_sweep(row, now: int) -> bool:
         return False
     swept = _column(row, "shorts_sweep_at")
     return not swept or swept <= now - int(_column(row, "interval_s", 0))
+
+
+@dataclass
+class _Round:
+    """One round of feeds, filled in as the answers come.
+
+    The endpoint says that a channel has no such tab and that it refuses to
+    answer with the same 404, so those are only gathered here, and weighed once
+    the round can be seen whole."""
+
+    total: int
+    # Channels being offered the long form tab again after falling back to the
+    # mixed one, and channels carrying a 404 from an earlier round.
+    retests: set[str]
+    struck: set[str]
+    # Channels that answered with a feed, and those that did not.
+    polled: set[str] = field(default_factory=set)
+    refused: list[str] = field(default_factory=list)
+    # Which tab it was that answered 404: long form, streams, members.
+    missing: list[str] = field(default_factory=list)
+    no_streams: set[str] = field(default_factory=set)
+    no_members: set[str] = field(default_factory=set)
+    touched: int = 0
+    failures: int = 0
+    done: int = 0
+    spent: int = 0
 
 
 def _wants_variant_retest(row, now: int, unsorted: Collection[str] = ()) -> bool:
@@ -651,21 +678,8 @@ class FeedPoller(Asker):
         # is itself identifying.
         random.shuffle(jobs)
 
-        touched = failures = done = 0
-        spent = 0
         wire_before = fetcher.sent if fetcher is not None else 0
-        refused: list[str] = []
-        polled: set[str] = set()
-        # Channels whose streams tab answered 404. Whether that means they have
-        # no such tab is decided after the round, since the endpoint refuses
-        # with a 404 as well.
-        no_streams: set[str] = set()
-        # Channels whose long form tab answered 404. What that meant is decided
-        # after the round rather than per channel, see below.
-        missing: list[str] = []
-        # And the same for the members tab, decided the same way afterwards.
-        no_members: set[str] = set()
-        total = len(jobs)
+        gathered = _Round(len(jobs), retests, struck)
         with ThreadPoolExecutor(max_workers=self._cfg.max_concurrency) as pool:
             futures = {pool.submit(self._fetch_one, fetcher, ext_id, kind): (key, kind)
                        for key, ext_id, kind in jobs}
@@ -682,156 +696,29 @@ class FeedPoller(Asker):
                 except (FetchCancelled, ProcessCancelled):
                     break
                 except Exception as exc:
-                    failures += 1
-                    spent += 1
-                    message = f"{type(exc).__name__}: {exc}"
-                    self._db.mark_polled(key, message)
+                    gathered.failures += 1
+                    gathered.spent += 1
+                    self._db.mark_polled(key, f"{type(exc).__name__}: {exc}")
                     # Not one report per channel. The endpoint answers a burst
                     # with a refusal per channel, and a few hundred of those
                     # say one thing, not a few hundred things.
-                    refused.append(key)
+                    gathered.refused.append(key)
                 else:
-                    spent += cost
-                    pending: list[str] = []
+                    gathered.spent += cost
                     if note == MISSING_LONG_FORM:
-                        # Ambiguous on its own, and nothing is decided here.
-                        # Counted as a refusal, since a 404 is what this
-                        # endpoint says when it is pushing back and a round
-                        # full of them is what the rest is there to answer.
-                        # Except for a channel already on the mixed feed being
-                        # offered the tab again: it has answered that way in
-                        # several rounds already, so a Shorts only channel
-                        # saying so once more a week is an answer, not the
-                        # endpoint refusing. What it meant for the channel is
-                        # weighed after the round, where the round can be seen.
-                        if key not in retests:
-                            refused.append(key)
-                        missing.append(key)
-                        # Stamped, though nothing was stored: the channel is
-                        # one round late, and that is the price of not letting
-                        # a refusal rewrite where it is read from. It is not
-                        # one of the channels that answered, since a 404 is
-                        # exactly what the endpoint refusing us looks like and
-                        # the streams verdict below leans on that set.
-                        self._db.mark_polled(key, None)
-                        done += 1
-                        self.progress.emit("feeds", done, total)
-                        continue
-                    if kind == rss.SHORTS:
-                        # Whatever the tab said, the question has been asked.
-                        # A channel with no Shorts tab answers 404, which is
-                        # an answer like any other.
-                        self._db.stamp_shorts_sweep(key)
-                        if result is not None:
-                            # Stored as Shorts, which is what keeps them out
-                            # of the feed. A row already here from the mixed
-                            # feed carries no kind at all, and this is what
-                            # fills that in.
-                            touched += self._db.upsert_videos(result.videos)
-                        done += 1
-                        self.progress.emit("feeds", done, total)
-                        continue
-                    if kind == rss.VIDEOS:
-                        if key in retests:
-                            # The long form tab answers again, so the fallback
-                            # goes and this channel is back to a feed that
-                            # carries no Shorts.
-                            self._db.set_feed_variant(key, None)
-                            self._db.stamp_variant_checked(key)
-                        elif key in struck:
-                            self._db.clear_long_form_strikes(key)
-                    if kind == rss.MEMBERS:
-                        if result is None:
-                            no_members.add(key)
-                            done += 1
-                            self.progress.emit("feeds", done, total)
-                            continue
-                        self._db.set_channel_members(key, True)
-                        # Nothing is asked about these rows the way a stream
-                        # tab entry is. Every one of them is behind the
-                        # membership, the row says so on arrival, and a video
-                        # nobody can open is not owed a question about whether
-                        # it has started.
-                    if kind == rss.LIVE:
-                        if result is None:
-                            no_streams.add(key)
-                            done += 1
-                            self.progress.emit("feeds", done, total)
-                            continue
-                        self._db.set_channel_streams(key, True)
-                        # An announcement is published with nothing watching
-                        # it, and in a streams tab that is the one thing an
-                        # ordinary entry never looks like: every real stream
-                        # in there has been watched by somebody. Measured on
-                        # a live feed, the announced one was the only entry of
-                        # fifteen with no views. The ones that look like that
-                        # and are new here are asked about once, since the
-                        # feed itself never says which is which and a card
-                        # that cannot be played must not look like one that
-                        # can.
-                        fresh = self._db.unknown_video_keys([v.key for v in result.videos])
-                        pending = [v.key for v in result.videos
-                                   if v.key in fresh and not v.views]
-                    touched += self._db.upsert_videos(result.videos)
-                    if kind == rss.LIVE and pending:
-                        self._db.mark_streams_pending(pending)
-                    if result.channel_title:
-                        # The name only. Following the channel again here
-                        # raised its place in All on every poll, so a channel
-                        # put in one group showed up in All after the first.
-                        self._db.remember_channel(key, "youtube", key.split(":", 1)[1],
-                                                  result.channel_title)
-                    self._db.mark_polled(key, None)
-                    polled.add(key)
-                    if (kind not in (rss.LIVE, rss.MEMBERS) and not result.videos
-                            and self._db.channel_has_videos(key)):
-                        # Zero entries with no error is what a broken source
-                        # looks like. But a channel that has never produced a
-                        # video is simply empty, and there are plenty of those
-                        # in a large subscription list, so only a channel that
-                        # used to have videos and now has none is reported.
-                        self.failure.emit(key, "returned no entries")
-                done += 1
-                self.progress.emit("feeds", done, total)
+                        self._note_missing(gathered, key)
+                    else:
+                        gathered.touched += self._take_feed(gathered, key, kind, result)
+                gathered.done += 1
+                self.progress.emit("feeds", gathered.done, gathered.total)
 
-        # What a 404 on the long form tab meant. The channel has no such tab,
-        # or the endpoint is refusing us, and it says both the same way, so it
-        # cannot be read one channel at a time: it is a property of the round.
-        #
-        # In a round that looks like the endpoint pushing back, nothing is
-        # counted against any channel at all. Strikes were being recorded
-        # inside the loop, before the round could be weighed, so an episode of
-        # refusals struck every channel it touched and two such rounds moved
-        # them onto the mixed feed in their dozens, with Shorts coming in
-        # behind them. Measured on a real library during one such episode:
-        # thirty channels carrying a strike and forty six moved over, against
-        # two the week before, while the whole round was thirty requests.
-        pushed_back = backoff.pushing_back(total, len(refused))
-        if not pushed_back:
-            for key in missing:
-                if self._db.note_long_form_missing(key) >= LONG_FORM_STRIKES:
-                    self._db.set_feed_variant(key, rss.CHANNEL)
-                if key in retests:
-                    self._db.stamp_variant_checked(key)
-
-        # A streams tab that 404s while the same channel's videos feed
-        # answered is a channel that does not stream, and it is not asked
-        # again. One that 404s in a round where that channel answered nothing
-        # is the endpoint pushing back, so no verdict is stored and it is
-        # asked again later.
-        for key in no_streams & polled:
-            self._db.set_channel_streams(key, False)
-        # Same reasoning for the members tab: a 404 alongside an answer from
-        # the same channel means it sells nothing, and a 404 in a round where
-        # that channel answered nothing at all is the endpoint pushing back.
-        for key in no_members & polled:
-            self._db.set_channel_members(key, False)
-
+        pushed_back = self._weigh_round(gathered)
+        spent = gathered.spent
         if fetcher is not None:
             # What went over the wire, retries included, rather than what was
             # asked for. The endpoint counts it that way.
             spent = max(spent, fetcher.sent - wire_before)
-        budget.spend(FEEDS, spent, refused=len(refused))
+        budget.spend(FEEDS, spent, refused=len(gathered.refused))
         # After the spend, so this round's refusals count towards the decision
         # rather than only the rounds before it.
         self._weigh_refusals()
@@ -844,10 +731,129 @@ class FeedPoller(Asker):
             # on the channel and shown by the doctor.
             self.failure.emit(
                 "feeds",
-                f"{len(refused)} of {total} feeds did not answer. The feed endpoint "
-                f"replies to a burst with a refusal rather than saying it is busy, so "
+                f"{len(gathered.refused)} of {gathered.total} feeds did not answer. The feed "
+                f"endpoint replies to a burst with a refusal rather than saying it is busy, so "
                 f"this usually clears on its own")
-        return len(polled), touched, failures
+        return len(gathered.polled), gathered.touched, gathered.failures
+
+    def _note_missing(self, gathered: _Round, key: str) -> None:
+        """A long form tab that answered 404. Ambiguous on its own, and
+        nothing is decided here.
+
+        Counted as a refusal, since a 404 is what this endpoint says when it is
+        pushing back and a round full of them is what the rest is there to
+        answer. Except for a channel already on the mixed feed being offered
+        the tab again: it has answered that way in several rounds already, so a
+        Shorts only channel saying so once more a week is an answer, not the
+        endpoint refusing. What it meant for the channel is weighed after the
+        round, where the round can be seen."""
+        if key not in gathered.retests:
+            gathered.refused.append(key)
+        gathered.missing.append(key)
+        # Stamped, though nothing was stored: the channel is one round late,
+        # and that is the price of not letting a refusal rewrite where it is
+        # read from. It is not one of the channels that answered, since a 404
+        # is exactly what the endpoint refusing us looks like and the streams
+        # verdict leans on that set.
+        self._db.mark_polled(key, None)
+
+    def _take_feed(self, gathered: _Round, key: str, kind: str, result) -> int:
+        """Stores one feed that was answered and says how many rows it touched.
+        No `result` is a tab the endpoint said is not there."""
+        if kind == rss.SHORTS:
+            # Whatever the tab said, the question has been asked. A channel
+            # with no Shorts tab answers 404, which is an answer like any other.
+            self._db.stamp_shorts_sweep(key)
+            # Stored as Shorts, which is what keeps them out of the feed. A row
+            # already here from the mixed feed carries no kind at all, and this
+            # is what fills that in.
+            return self._db.upsert_videos(result.videos) if result is not None else 0
+        if kind == rss.MEMBERS and result is None:
+            gathered.no_members.add(key)
+            return 0
+        if kind == rss.LIVE and result is None:
+            gathered.no_streams.add(key)
+            return 0
+        pending: list[str] = []
+        if kind == rss.VIDEOS and key in gathered.retests:
+            # The long form tab answers again, so the fallback goes and this
+            # channel is back to a feed that carries no Shorts.
+            self._db.set_feed_variant(key, None)
+            self._db.stamp_variant_checked(key)
+        elif kind == rss.VIDEOS and key in gathered.struck:
+            self._db.clear_long_form_strikes(key)
+        elif kind == rss.MEMBERS:
+            # Nothing is asked about these rows the way a stream tab entry is.
+            # Every one of them is behind the membership, the row says so on
+            # arrival, and a video nobody can open is not owed a question about
+            # whether it has started.
+            self._db.set_channel_members(key, True)
+        elif kind == rss.LIVE:
+            self._db.set_channel_streams(key, True)
+            # An announcement is published with nothing watching it, and in a
+            # streams tab that is the one thing an ordinary entry never looks
+            # like: every real stream in there has been watched by somebody.
+            # Measured on a live feed, the announced one was the only entry of
+            # fifteen with no views. The ones that look like that and are new
+            # here are asked about once, since the feed itself never says which
+            # is which and a card that cannot be played must not look like one
+            # that can.
+            fresh = self._db.unknown_video_keys([v.key for v in result.videos])
+            pending = [v.key for v in result.videos if v.key in fresh and not v.views]
+        touched = self._db.upsert_videos(result.videos)
+        if pending:
+            self._db.mark_streams_pending(pending)
+        if result.channel_title:
+            # The name only. Following the channel again here raised its place
+            # in All on every poll, so a channel put in one group showed up in
+            # All after the first.
+            self._db.remember_channel(key, "youtube", key.split(":", 1)[1],
+                                      result.channel_title)
+        self._db.mark_polled(key, None)
+        gathered.polled.add(key)
+        if (kind not in (rss.LIVE, rss.MEMBERS) and not result.videos
+                and self._db.channel_has_videos(key)):
+            # Zero entries with no error is what a broken source looks like.
+            # But a channel that has never produced a video is simply empty,
+            # and there are plenty of those in a large subscription list, so
+            # only a channel that used to have videos and now has none is
+            # reported.
+            self.failure.emit(key, "returned no entries")
+        return touched
+
+    def _weigh_round(self, gathered: _Round) -> bool:
+        """What the 404s of a round meant, and whether the endpoint was pushing
+        back in it.
+
+        A 404 on the long form tab is a channel with no such tab, or the
+        endpoint refusing us, and it says both the same way, so it cannot be
+        read one channel at a time: it is a property of the round.
+
+        In a round that looks like the endpoint pushing back, nothing is
+        counted against any channel at all. Strikes were being recorded as the
+        answers came, before the round could be weighed, so an episode of
+        refusals struck every channel it touched and two such rounds moved them
+        onto the mixed feed in their dozens, with Shorts coming in behind them.
+        Measured on a real library during one such episode: thirty channels
+        carrying a strike and forty six moved over, against two the week
+        before, while the whole round was thirty requests."""
+        pushed_back = backoff.pushing_back(gathered.total, len(gathered.refused))
+        if not pushed_back:
+            for key in gathered.missing:
+                if self._db.note_long_form_missing(key) >= LONG_FORM_STRIKES:
+                    self._db.set_feed_variant(key, rss.CHANNEL)
+                if key in gathered.retests:
+                    self._db.stamp_variant_checked(key)
+        # A streams tab that 404s while the same channel's videos feed answered
+        # is a channel that does not stream, and it is not asked again. One
+        # that 404s in a round where that channel answered nothing is the
+        # endpoint pushing back, so no verdict is stored and it is asked again
+        # later. The same goes for a members tab and a channel selling none.
+        for key in gathered.no_streams & gathered.polled:
+            self._db.set_channel_streams(key, False)
+        for key in gathered.no_members & gathered.polled:
+            self._db.set_channel_members(key, False)
+        return pushed_back
 
 
 class ChannelAdder(Asker):
