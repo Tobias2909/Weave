@@ -1137,7 +1137,7 @@ Item {
             Label {
                 textFormat: Text.PlainText
                 visible: !page.chatHere || page.cinema
-                text: ("Queue" + (Video.queue.length > 0 ? "  ·  " + Video.queue.length : ""))
+                text: ("Queue" + (Video.queueLength > 0 ? "  ·  " + Video.queueLength : ""))
                       .toUpperCase()
                 color: Theme.colors.textMuted
                 font.pixelSize: 11
@@ -1150,7 +1150,7 @@ Item {
             FlatButton {
                 objectName: "watchingShowQueue"
                 visible: page.chatHere && !page.cinema
-                text: "Queue" + (Video.queue.length > 0 ? "  ·  " + Video.queue.length : "")
+                text: "Queue" + (Video.queueLength > 0 ? "  ·  " + Video.queueLength : "")
                 accent: !side.showsChat
                 onClicked: Chat.setColumn("queue")
             }
@@ -1166,7 +1166,7 @@ Item {
 
             FlatButton {
                 objectName: "watchingQueueClear"
-                visible: Video.queue.length > 1 && !side.showsChat
+                visible: Video.queueLength > 1 && !side.showsChat
                 text: "Clear"
                 hint: "Take everything out of the queue except the video playing"
                 onClicked: Video.clearQueue()

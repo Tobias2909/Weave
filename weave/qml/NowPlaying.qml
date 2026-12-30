@@ -1322,7 +1322,7 @@ Item {
 
             Label {
                 textFormat: Text.PlainText
-                text: ("Queue" + (Audio.queue.length > 0 ? "  ·  " + Audio.queue.length : ""))
+                text: ("Queue" + (Audio.queueLength > 0 ? "  ·  " + Audio.queueLength : ""))
                       .toUpperCase()
                 color: Theme.colors.textMuted
                 font.pixelSize: 11
@@ -1334,7 +1334,7 @@ Item {
 
             FlatButton {
                 objectName: "nowPlayingQueueSave"
-                visible: Audio.queue.length > 0
+                visible: Audio.queueLength > 0
                 text: "Save as box"
                 hint: "Keep the whole queue as a box of songs"
                 onClicked: page.saveQueueRequested()
@@ -1342,7 +1342,7 @@ Item {
 
             FlatButton {
                 objectName: "nowPlayingQueueClear"
-                visible: Audio.queue.length > 1
+                visible: Audio.queueLength > 1
                 text: "Clear"
                 hint: "Take everything out of the queue except the song playing"
                 onClicked: Audio.clearQueue()

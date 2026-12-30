@@ -342,7 +342,7 @@ Item {
         }
         ControlButton {
             objectName: "watchNextButton"
-            visible: Video.queueIndex >= 0 && Video.queueIndex + 1 < Video.queue.length
+            visible: Video.queueIndex >= 0 && Video.queueIndex + 1 < Video.queueLength
             text: "▶▶"
             hint: "The next one"
             onPressed: Video.next()

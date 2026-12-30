@@ -239,7 +239,7 @@ Rectangle {
                     textFormat: Text.PlainText
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "QUEUE  ·  " + Audio.queue.length
+                    text: "QUEUE  ·  " + Audio.queueLength
                     color: Theme.colors.textMuted
                     font.pixelSize: 10
                     font.letterSpacing: 1.2
@@ -257,7 +257,7 @@ Rectangle {
                     implicitHeight: 24
                     padding: 8
                     fontSize: 11
-                    visible: Audio.queue.length > 0
+                    visible: Audio.queueLength > 0
                     text: "Save as box"
                     hint: "Keep the whole queue as a box of songs"
                     onClicked: bar.saveQueueRequested()
@@ -274,7 +274,7 @@ Rectangle {
                     implicitHeight: 24
                     padding: 8
                     fontSize: 11
-                    visible: Audio.queue.length > 1
+                    visible: Audio.queueLength > 1
                     text: "Clear"
                     hint: "Take everything out except the song playing"
                     onClicked: Audio.clearQueue()
@@ -597,9 +597,9 @@ Rectangle {
         FlatButton {
             objectName: "queueButton"
             text: "Queue"
-            hint: Audio.queue.length + (Audio.queue.length === 1 ? " song in the queue"
+            hint: Audio.queueLength + (Audio.queueLength === 1 ? " song in the queue"
                                                                  : " songs in the queue")
-            enabled: Audio.queue.length > 0
+            enabled: Audio.queueLength > 0
             onClicked: upNext.open()
         }
 
@@ -624,7 +624,7 @@ Rectangle {
             fontSize: 15
             nudgeY: 4
             accent: App.viewKind === "nowplaying"
-            enabled: Audio.queue.length > 0
+            enabled: Audio.queueLength > 0
             Layout.preferredWidth: 42
             onClicked: App.toggleNowPlaying()
         }
