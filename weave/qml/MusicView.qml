@@ -30,6 +30,12 @@ Item {
     // view shows, and exactly one of them is up at a time.
     readonly property var openShelf: App.musicShelfPage
 
+    // Read once here. Every read of one of these off App runs its getter again,
+    // the database included, and a box of songs was asked for once per tile.
+    readonly property var tabSongs: App.musicTabSongs
+    readonly property var foundSongs: App.musicResults
+    readonly property var homeShelves: App.musicShelves
+
     // A new box is named in the window's own popup, so it is asked for from
     // here, with the song it was asked for from when there is one.
     signal newBoxRequested(var song)
@@ -45,7 +51,7 @@ Item {
 
     // The tabs are only for the page the music opens on. A search, a list
     // or a whole section has its own way back to it.
-    readonly property bool onHome: App.musicResults.length === 0 && !view.onShelfPage
+    readonly property bool onHome: view.foundSongs.length === 0 && !view.onShelfPage
 
     // Right pressing a song offers to keep it. One menu for both the shelves
     // and the whole section page, told which tile it was opened on.
@@ -151,20 +157,14 @@ Item {
         // was drawn as a tile or as a row in a list that was opened.
         ThemedMenuItem {
             objectName: "songFavoriteEntry"
-            readonly property bool kept: view.askedTab >= 0
-                                         ? App.songIsFavorite("tab", view.askedTab, -1)
-                                         : view.askedResult >= 0
-                                         ? App.resultIsFavorite(view.askedResult)
-                                         : App.shelfItemIsFavorite(view.askedShelf,
-                                                                   view.askedItem)
+            // Read from the ticks of the menu below, which are asked for at
+            // every opening. A call here would be answered once and kept until
+            // the pointer asked about another tile.
+            readonly property bool kept: songBoxMenu.holding.indexOf(0) >= 0
             text: kept ? "Remove from favorites" : "Add to favorites"
             onTriggered: {
-                if (view.askedTab >= 0)
-                    App.putSongInBox("tab", view.askedTab, -1, 0)
-                else if (view.askedResult >= 0)
-                    App.favoriteResult(view.askedResult)
-                else
-                    App.favoriteShelfItem(view.askedShelf, view.askedItem)
+                // The first of the boxes is the favorites.
+                App.putSongInBox(songBoxMenu.where, songBoxMenu.first, songBoxMenu.second, 0)
                 songMenu.dismiss()
             }
         }
@@ -307,7 +307,7 @@ Item {
 
             FlatButton {
                 objectName: "musicHomeButton"
-                visible: App.musicResults.length > 0 || view.onShelfPage
+                visible: view.foundSongs.length > 0 || view.onShelfPage
                 // Always the shelves, never one step back. A search left open
                 // is still there when the Music tab is pressed again, and a
                 // button that walked back from it went to whatever page was
@@ -321,7 +321,7 @@ Item {
             }
 
             FlatButton {
-                visible: App.musicResults.length === 0 && !view.onShelfPage
+                visible: view.foundSongs.length === 0 && !view.onShelfPage
                 text: "Refresh"
                 onClicked: App.refreshMusic()
             }
@@ -334,7 +334,6 @@ Item {
         // steps sideways to it the way the tabs of a channel do, and only
         // what is under the row moves.
         Flow {
-            id: musicTabs
             objectName: "boxChips"
             visible: view.onHome
             Layout.fillWidth: true
@@ -472,7 +471,8 @@ Item {
                 tileWidth: view.tileWidth
                 tileHeight: view.tileHeight
                 spacing: view.tileSpacing
-                count: App.musicTabSongs.length
+                count: view.tabSongs.length
+                tiles: boxTiles
                 onDropped: (from, before) => App.moveMusicTabSong(from, before)
             }
 
@@ -488,9 +488,9 @@ Item {
                     Label {
                         objectName: "boxSongCount"
                         textFormat: Text.PlainText
-                        visible: App.musicTabSongs.length > 0
-                        text: (App.musicTabSongs.length === 1
-                               ? "1 song" : App.musicTabSongs.length + " songs").toUpperCase()
+                        visible: view.tabSongs.length > 0
+                        text: (view.tabSongs.length === 1
+                               ? "1 song" : view.tabSongs.length + " songs").toUpperCase()
                         color: Theme.colors.textMuted
                         font.pixelSize: 10
                         font.letterSpacing: 1.2
@@ -501,14 +501,14 @@ Item {
 
                     FlatButton {
                         objectName: "boxPlay"
-                        visible: App.musicTabSongs.length > 0
+                        visible: view.tabSongs.length > 0
                         text: "Play"
                         onClicked: App.playMusicBox(App.musicTab, false)
                     }
 
                     FlatButton {
                         objectName: "boxShuffle"
-                        visible: App.musicTabSongs.length > 1
+                        visible: view.tabSongs.length > 1
                         text: "Shuffle"
                         onClicked: App.playMusicBox(App.musicTab, true)
                     }
@@ -517,7 +517,7 @@ Item {
                 Label {
                     objectName: "boxEmpty"
                     textFormat: Text.PlainText
-                    visible: App.musicTabSongs.length === 0
+                    visible: view.tabSongs.length === 0
                     Layout.fillWidth: true
                     Layout.topMargin: 20
                     text: "Nothing in this box yet. Right click a song anywhere and choose "
@@ -534,7 +534,8 @@ Item {
                     spacing: view.tileSpacing
 
                     Repeater {
-                        model: App.musicTabSongs
+                        id: boxTiles
+                        model: view.tabSongs
 
                         MusicTile {
                             id: boxTile
@@ -555,7 +556,7 @@ Item {
 
                             // The whole tile is taken hold of. A press that
                             // does not move still plays it.
-                            carriable: App.musicTabSongs.length > 1
+                            carriable: view.tabSongs.length > 1
                             onCarryBegan: (x, y, pressY) => tileOrder.begin(
                                 boxTile.index, boxTile.title, boxTile.subtitle,
                                 boxTile.picture, x, y, pressY)
@@ -587,7 +588,7 @@ Item {
                 spacing: 26
 
                 Repeater {
-                    model: App.musicShelves
+                    model: view.homeShelves
                     ColumnLayout {
                         id: shelf
                         required property var modelData
@@ -672,7 +673,7 @@ Item {
                 Label {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    visible: App.musicShelves.length === 0
+                    visible: view.homeShelves.length === 0
                     text: App.musicSearching ? "Loading"
                                              : "Nothing to show yet. Search, or press Liked."
                     color: Theme.colors.textMuted
@@ -748,7 +749,7 @@ Item {
         }
 
         RowLayout {
-            visible: App.musicResults.length > 0
+            visible: view.foundSongs.length > 0
             Layout.fillWidth: true
             Label {
                 textFormat: Text.PlainText
@@ -761,7 +762,7 @@ Item {
             Item { Layout.fillWidth: true }
             Label {
                 textFormat: Text.PlainText
-                text: App.musicResults.length + " tracks"
+                text: view.foundSongs.length + " tracks"
                 color: Theme.colors.textMuted
                 font.pixelSize: 11
             }
@@ -770,12 +771,12 @@ Item {
         ListView {
             id: results
             objectName: "musicResultsList"
-            visible: App.musicResults.length > 0
+            visible: view.foundSongs.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: 2
-            model: App.musicResults
+            model: view.foundSongs
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: Rectangle {

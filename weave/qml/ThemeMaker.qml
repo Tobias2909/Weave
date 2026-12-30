@@ -37,9 +37,33 @@ Item {
     Timer {
         id: settle
         interval: 40
-        onTriggered: App.previewTheme(maker.hex(maker.groundColour),
-                                      maker.hex(maker.accentColour),
-                                      maker.hex(maker.secondColour))
+        onTriggered: {
+            maker.asking = true
+            App.previewTheme(maker.hex(maker.groundColour),
+                             maker.hex(maker.accentColour),
+                             maker.hex(maker.secondColour))
+            maker.asking = false
+            maker.drafted = JSON.stringify(Theme.colors)
+        }
+    }
+
+    // True while the draft asked for here is being put up, and the colours of
+    // the last one. A change of theme that is either of those is the dots'
+    // own doing, and moving them to it would pull them from under the hand.
+    property bool asking: false
+    property string drafted: ""
+
+    // Anything else is a theme picked somewhere else, in the welcome pages for
+    // one, and the dots go to where it is.
+    Connections {
+        target: Theme
+        function onChanged() {
+            if (maker.asking || JSON.stringify(Theme.colors) === maker.drafted)
+                return
+            maker.drafted = ""
+            settle.stop()
+            maker.adoptCurrent()
+        }
     }
 
     // While the dots are being put where a theme already is, moving them must
@@ -133,7 +157,6 @@ Item {
                 Repeater {
                     model: 3
                     Rectangle {
-                        id: dot
                         required property int index
                         readonly property point place: disc.placeOf(
                             index === 0 ? maker.groundColour

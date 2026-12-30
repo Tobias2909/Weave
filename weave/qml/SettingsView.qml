@@ -133,8 +133,11 @@ Item {
                         // What a video played here is fetched at, and whether it
                         // has captions. Only for the window's own player: mpv
                         // goes by its own configuration.
-                        Row {
+                        // A Flow, so a narrow window puts the last heights
+                        // on a second line rather than past its edge.
+                        Flow {
                             objectName: "videoQualityRow"
+                            width: parent.width
                             visible: App.videosInWeave
                             spacing: 8
 
@@ -878,6 +881,7 @@ Item {
                                 // the list rather than after a restart.
                                 onClicked: {
                                     App.refreshCookieProfiles()
+                                    cookieMenu.profiles = App.cookieChoices
                                     cookieMenu.popup(cookieButton, 0, cookieButton.height + 2)
                                 }
 
@@ -885,9 +889,13 @@ Item {
                                     id: cookieMenu
                                     objectName: "cookieProfileMenu"
                                     implicitWidth: 430
+                                    // Filled as it opens. Asking for the list reads every
+                                    // browser's cookies, which a window that never opens
+                                    // this menu has no reason to do.
+                                    property var profiles: []
 
                                     Repeater {
-                                        model: App.cookieChoices
+                                        model: cookieMenu.profiles
 
                                         ThemedMenuItem {
                                             required property var modelData

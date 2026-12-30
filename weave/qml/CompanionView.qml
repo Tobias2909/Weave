@@ -16,9 +16,16 @@ Item {
     signal saveQueueRequested()
 
     readonly property Item body: content
+    // Read once here. Every read of one of these off App runs its getter again,
+    // and the loop for the row playing read the whole list at every step.
+    readonly property var queueRows: App.companionQueue
+    readonly property var queuedKeys: App.companionQueued
     // The queue takes about a quarter of the page, never so much that its
     // rows run on past their words, never so little that a title is cut short.
-    readonly property int queueWidth: Math.max(420, Math.min(500, Math.round(width * 0.27)))
+    // In a narrow window that would leave nothing for the tiles, so it never
+    // takes more than half.
+    readonly property int queueWidth: Math.min(Math.round(width / 2),
+        Math.max(420, Math.min(500, Math.round(width * 0.27))))
     readonly property int gap: 12
     readonly property int smallestTile: 250
 
@@ -29,7 +36,6 @@ Item {
         // ---- what is beside the song ----------------------------------------
 
         ColumnLayout {
-            id: side
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
@@ -167,7 +173,7 @@ Item {
                         channel: cell.modelData.channel
                         picture: cell.modelData.picture
                         duration: cell.modelData.duration
-                        queued: App.companionQueued.indexOf(cell.modelData.key) >= 0
+                        queued: view.queuedKeys.indexOf(cell.modelData.key) >= 0
                         channelLeads: cell.modelData.channelId !== ""
                         onChannelChosen: App.openChannel("yt:" + cell.modelData.channelId)
                         onChosen: App.companionAdd(cell.index)
@@ -207,8 +213,11 @@ Item {
 
                 Label {
                     textFormat: Text.PlainText
-                    text: ("Queue in mpv" + (App.companionQueue.length > 0
-                                             ? "  ·  " + App.companionQueue.length : ""))
+                    // Takes what the buttons leave, and is cut before they are.
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: ("Queue in mpv" + (view.queueRows.length > 0
+                                             ? "  ·  " + view.queueRows.length : ""))
                           .toUpperCase()
                     color: Theme.colors.textMuted
                     font.pixelSize: 11
@@ -216,12 +225,10 @@ Item {
                     font.weight: Font.DemiBold
                 }
 
-                Item { Layout.fillWidth: true }
-
                 Label {
                     objectName: "companionLoops"
                     textFormat: Text.PlainText
-                    visible: App.companionLooping
+                    visible: App.companionLooping && queuePanel.width >= 400
                     text: "Goes round (F9)"
                     color: Theme.colors.textMuted
                     font.pixelSize: 11
@@ -229,14 +236,14 @@ Item {
 
                 FlatButton {
                     objectName: "companionSaveQueue"
-                    enabled: App.companionQueue.length > 0
+                    enabled: view.queueRows.length > 0
                     text: "Save as box"
                     onClicked: view.saveQueueRequested()
                 }
 
                 FlatButton {
                     objectName: "companionClearQueue"
-                    visible: App.companionQueue.length > 1
+                    visible: view.queueRows.length > 1
                     text: "Clear"
                     hint: "Take everything out of mpv's queue except the video playing"
                     onClicked: App.companionClear()
@@ -254,7 +261,7 @@ Item {
                 anchors.topMargin: 10
                 clip: true
                 spacing: 4
-                model: App.companionQueue
+                model: view.queueRows
                 // Scrolled by the wheel, the bar, or by carrying a row to an
                 // edge, never by dragging, so a row taken a little off its
                 // grip moves the row rather than the list.
@@ -269,8 +276,8 @@ Item {
                 // the list is shown or handed mpv's playlist anew, the way the
                 // music's queue does it.
                 readonly property int playingAt: {
-                    for (var i = 0; i < App.companionQueue.length; i++)
-                        if (App.companionQueue[i].playing)
+                    for (var i = 0; i < view.queueRows.length; i++)
+                        if (view.queueRows[i].playing)
                             return i
                     return -1
                 }
@@ -330,8 +337,9 @@ Item {
                         id: queuePicture
                         x: 26
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 136
-                        height: 76
+                        // Smaller in a narrow panel, or the title has no room.
+                        width: Math.min(136, Math.round(queueRow.width * 0.36))
+                        height: Math.round(width * 76 / 136)
                         radius: 6
                         source: queueRow.modelData.picture
                     }
@@ -456,7 +464,7 @@ Item {
 
             Label {
                 textFormat: Text.PlainText
-                visible: App.companionQueue.length === 0
+                visible: view.queueRows.length === 0
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: queueHead.bottom

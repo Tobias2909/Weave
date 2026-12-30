@@ -3,10 +3,10 @@ import QtQuick.Controls
 
 // The pages a fresh install is walked through.
 //
-// Four of them, counted from zero, so the number reads as how far there is to
-// go rather than as a page number. Two of them offer the two things a new copy
-// cannot do anything without, the subscription list and Twitch, and the other
-// two say what this is and how it is used.
+// Seven of them, counted from zero, so the number reads as how far there is to
+// go rather than as a page number. The first says what this is and the last how
+// it is used. Between them come the subscription list, Twitch, search
+// suggestions, the theme and where videos play.
 //
 // It stops appearing on its own once both of those are done, so the box in the
 // corner is for somebody who wants it gone before that.
@@ -16,6 +16,8 @@ Popup {
 
     readonly property int last: 6
     readonly property int step: App.wizardStep
+    // Every page starts at its top.
+    onStepChanged: pageArea.contentY = 0
     // The page that asks where videos play.
     readonly property int videosStep: 5
 
@@ -25,7 +27,7 @@ Popup {
     // As tall as the page in it and no taller, so no page stands half empty
     // beside the one with two pictures on it. One size for all of them left
     // every words page with a hole under its words.
-    readonly property real wantedHeight: page.implicitHeight + page.anchors.bottomMargin
+    readonly property real wantedHeight: page.implicitHeight + pageArea.anchors.bottomMargin
                                          + footer.height + topPadding + bottomPadding
     height: Math.min(roomHeight - 60, Math.ceil(wantedHeight))
     // The bottom edge stays where it is and the top moves, so Back and Next
@@ -153,13 +155,14 @@ Popup {
             anchors.top: parent.top
             anchors.topMargin: -6
             anchors.rightMargin: -6
+            // Over the page, which reaches up to the same edge.
+            z: 1
             width: 28
             text: "\u2715"
             onClicked: root.close()
         }
 
         Label {
-            id: counter
             textFormat: Text.PlainText
             anchors.right: closeMark.left
             anchors.rightMargin: 10
@@ -169,306 +172,335 @@ Popup {
             font.pixelSize: 12
         }
 
-        Column {
-            id: page
+        // Scrolls only in a window too low for the page, which would otherwise
+        // be cut with no way to reach the rest.
+        Flickable {
+            id: pageArea
+            objectName: "wizardPage"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: footer.top
             anchors.bottomMargin: 14
-            spacing: 10
+            // Into the card's padding, so the bar stands beside the page
+            // rather than over it.
+            anchors.rightMargin: -10
+            contentWidth: width
+            contentHeight: page.implicitHeight
             // While the card is still growing to a taller page, what does not
             // fit yet is hidden rather than drawn over the buttons.
             clip: true
-
-            Label {
-                objectName: "wizardTitle"
-                textFormat: Text.PlainText
-                // Clear of the count and the cross beside it.
-                width: parent.width - 90
-                text: [
-                    "Welcome to Weave",
-                    "Your subscriptions",
-                    "Twitch",
-                    "Search suggestions",
-                    "How it looks",
-                    "How videos play",
-                    "How it is used",
-                ][root.step]
-                color: Theme.colors.text
-                font.pixelSize: 20
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+            // Only in a window too low for the page, not while the card is
+            // still growing to it.
+            ScrollBar.vertical: ScrollBar {
+                // Starts under the cross.
+                topPadding: 30
+                // Stays drawn, since it is what says there is more.
+                policy: root.wantedHeight > root.roomHeight - 60 ? ScrollBar.AlwaysOn
+                                                                 : ScrollBar.AlwaysOff
             }
 
-            Label {
-                objectName: "wizardBody"
-                textFormat: Text.PlainText
-                width: parent.width
-                text: [
-                    "This is your subscriptions first. "
-                        + (App.videosInWeave ? "Every video plays on a page of its own, "
-                                               + "right here in the window. "
-                                             : "Every video opens in mpv rather than in a page. ")
-                        + "These few pages are only the parts worth knowing before you "
-                        + "start. There is a good deal more in here than they cover, and the "
-                        + "rest is worth finding as you go. None of it is final either, and "
-                        + "the Getting started button on the settings page opens these pages "
-                        + "again whenever you want them.",
-                    "Weave builds its feed from each channel's own feed, so it has to know "
-                        + "which channels are yours. Importing reads that list from YouTube "
-                        + "once and follows every channel in it. Nothing is written back to "
-                        + "your account, here or anywhere else in this application.",
-                    "Connecting Twitch puts whoever is live at the top of the window, beside "
-                        + "the YouTube streams. It asks for no password: a page opens in your "
-                        + "browser with a code already filled in, and you approve it there. "
-                        + "This one is optional, and skipping it costs you only the live bar.",
-                    "While you type a search, what you have typed so far is sent to YouTube "
-                        + "after each pause, and a list under the box shows what it suggests. "
-                        + "Anonymous sends the words alone. From your account sends them with "
-                        + "your login, so the suggestions follow what you watch and YouTube "
-                        + "knows who is typing. The settings page changes this later.",
-                    "Press one and the whole window changes at once, so try them until "
-                        + "one of them looks right. Whichever is on when you leave this page "
-                        + "is the one you keep. The settings page can also make one of your "
-                        + "own from a colour wheel.",
-                    "A video can open in mpv, in a window of its own, or right here on a "
-                        + "page of its own like the music. Press the one you want. The settings "
-                        + "page changes it later, and a right click on any card plays that one "
-                        + "video the other way.",
-                    (App.videosInWeave ? "Press a card to watch it on its own page. "
-                                       : "Press a card to watch it in mpv. ")
-                        + "The headphone on a card listens without "
-                        + "a window. A group holds channels you pick, a box holds videos you "
-                        + "pick, and both live in the panel on the left. Right click a card "
-                        + "for everything else, and the settings page holds the rest.",
-                ][root.step]
-                color: Theme.colors.textMuted
-                font.pixelSize: 14
-                lineHeight: 1.3
-                wrapMode: Text.Wrap
-            }
-
-            Label {
-                objectName: "wizardFarewell"
-                textFormat: Text.PlainText
-                visible: root.step === root.last
-                width: parent.width
-                text: "That is all of it. Have fun with Weave."
-                color: Theme.colors.accent
-                font.pixelSize: 14
-                wrapMode: Text.Wrap
-            }
-
-            // ---- where videos play, shown rather than described
-            Item {
-                objectName: "wizardVideoPlaces"
-                visible: root.step === root.videosStep
-                width: page.width
-                height: 320
-
-                PlaceChoice {
-                    objectName: "wizardInMpv"
-                    width: (parent.width - 16) / 2
-                    height: parent.height
-                    place: "mpv"
-                    name: "In mpv"
-                    words: "Your own mpv opens in its own window, with your mpv.conf, your "
-                           + "scripts and your keys. For people with their own mpv setup, or a "
-                           + "second screen."
-                    chosen: !App.videosInWeave
-                    offered: App.mpvFound
-                    refusal: "mpv is not installed on this machine. Once it is, this can be "
-                             + "picked here or on the settings page."
-                    onPicked: App.setVideosInWeave(false)
-                }
-
-                PlaceChoice {
-                    objectName: "wizardInWeave"
-                    x: parent.width - width
-                    width: (parent.width - 16) / 2
-                    height: parent.height
-                    place: "weave"
-                    name: "In Weave"
-                    words: "The video plays on a page in this window, with recommendations, "
-                           + "comments and a stream's chat beside it. For one screen."
-                    chosen: App.videosInWeave
-                    onPicked: App.setVideosInWeave(true)
-                }
-            }
-
-            // ---- page 1, the subscription list
-            // Which browser first, since the import is read with its cookies
-            // and the wrong one is the usual reason it comes back empty.
-            Row {
-                visible: root.step === 1
-                spacing: 8
+            Column {
+                id: page
+                width: pageArea.width - 10
+                spacing: 10
 
                 Label {
+                    objectName: "wizardTitle"
                     textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Cookies"
-                    color: Theme.colors.textMuted
-                    font.pixelSize: 13
+                    // Clear of the count and the cross beside it.
+                    width: parent.width - 90
+                    text: [
+                        "Welcome to Weave",
+                        "Your subscriptions",
+                        "Twitch",
+                        "Search suggestions",
+                        "How it looks",
+                        "How videos play",
+                        "How it is used",
+                    ][root.step]
+                    color: Theme.colors.text
+                    font.pixelSize: 20
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
                 }
 
-                FlatButton {
-                    id: wizardCookieButton
-                    objectName: "wizardCookieProfile"
-                    text: App.cookieChoice + "  \u25be"
-                    onClicked: {
-                        App.refreshCookieProfiles()
-                        wizardCookieMenu.popup(wizardCookieButton, 0,
-                                               wizardCookieButton.height + 2)
+                Label {
+                    objectName: "wizardBody"
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    text: [
+                        "This is your subscriptions first. "
+                            + (App.videosInWeave ? "Every video plays on a page of its own, "
+                                                   + "right here in the window. "
+                                                 : "Every video opens in mpv rather than in a page. ")
+                            + "These few pages are only the parts worth knowing before you "
+                            + "start. There is a good deal more in here than they cover, and the "
+                            + "rest is worth finding as you go. None of it is final either, and "
+                            + "the Getting started button on the settings page opens these pages "
+                            + "again whenever you want them.",
+                        "Weave builds its feed from each channel's own feed, so it has to know "
+                            + "which channels are yours. Importing reads that list from YouTube "
+                            + "once and follows every channel in it. Nothing is written back to "
+                            + "your account, here or anywhere else in this application.",
+                        "Connecting Twitch puts whoever is live at the top of the window, beside "
+                            + "the YouTube streams. It asks for no password: a page opens in your "
+                            + "browser with a code already filled in, and you approve it there. "
+                            + "This one is optional, and skipping it costs you only the live bar.",
+                        "While you type a search, what you have typed so far is sent to YouTube "
+                            + "after each pause, and a list under the box shows what it suggests. "
+                            + "Anonymous sends the words alone. From your account sends them with "
+                            + "your login, so the suggestions follow what you watch and YouTube "
+                            + "knows who is typing. The settings page changes this later.",
+                        "Press one and the whole window changes at once, so try them until "
+                            + "one of them looks right. Whichever is on when you leave this page "
+                            + "is the one you keep. The settings page can also make one of your "
+                            + "own from a colour wheel.",
+                        "A video can open in mpv, in a window of its own, or right here on a "
+                            + "page of its own like the music. Press the one you want. The settings "
+                            + "page changes it later, and a right click on any card plays that one "
+                            + "video the other way.",
+                        (App.videosInWeave ? "Press a card to watch it on its own page. "
+                                           : "Press a card to watch it in mpv. ")
+                            + "The headphone on a card listens without "
+                            + "a window. A group holds channels you pick, a box holds videos you "
+                            + "pick, and both live in the panel on the left. Right click a card "
+                            + "for everything else, and the settings page holds the rest.",
+                    ][root.step]
+                    color: Theme.colors.textMuted
+                    font.pixelSize: 14
+                    lineHeight: 1.3
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    objectName: "wizardFarewell"
+                    textFormat: Text.PlainText
+                    visible: root.step === root.last
+                    width: parent.width
+                    text: "That is all of it. Have fun with Weave."
+                    color: Theme.colors.accent
+                    font.pixelSize: 14
+                    wrapMode: Text.Wrap
+                }
+
+                // ---- where videos play, shown rather than described
+                Item {
+                    objectName: "wizardVideoPlaces"
+                    visible: root.step === root.videosStep
+                    width: page.width
+                    height: 320
+
+                    PlaceChoice {
+                        objectName: "wizardInMpv"
+                        width: (parent.width - 16) / 2
+                        height: parent.height
+                        place: "mpv"
+                        name: "In mpv"
+                        words: "Your own mpv opens in its own window, with your mpv.conf, your "
+                               + "scripts and your keys. For people with their own mpv setup, or a "
+                               + "second screen."
+                        chosen: !App.videosInWeave
+                        offered: App.mpvFound
+                        refusal: "mpv is not installed on this machine. Once it is, this can be "
+                                 + "picked here or on the settings page."
+                        onPicked: App.setVideosInWeave(false)
                     }
 
-                    ThemedMenu {
-                        id: wizardCookieMenu
-                        objectName: "wizardCookieMenu"
-                        implicitWidth: 430
+                    PlaceChoice {
+                        objectName: "wizardInWeave"
+                        x: parent.width - width
+                        width: (parent.width - 16) / 2
+                        height: parent.height
+                        place: "weave"
+                        name: "In Weave"
+                        words: "The video plays on a page in this window, with recommendations, "
+                               + "comments and a stream's chat beside it. For one screen."
+                        chosen: App.videosInWeave
+                        onPicked: App.setVideosInWeave(true)
+                    }
+                }
 
-                        Repeater {
-                            model: App.cookieChoices
+                // ---- page 1, the subscription list
+                // Which browser first, since the import is read with its cookies
+                // and the wrong one is the usual reason it comes back empty.
+                Row {
+                    visible: root.step === 1
+                    spacing: 8
 
-                            ThemedMenuItem {
-                                required property var modelData
+                    Label {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Cookies"
+                        color: Theme.colors.textMuted
+                        font.pixelSize: 13
+                    }
 
-                                text: modelData.label
-                                      + (modelData.current ? "   \u2713" : "")
-                                      + (modelData.state ? "      " + modelData.state : "")
-                                onTriggered: {
-                                    App.setCookieProfile(modelData.path)
-                                    wizardCookieMenu.dismiss()
+                    FlatButton {
+                        id: wizardCookieButton
+                        objectName: "wizardCookieProfile"
+                        text: App.cookieChoice + "  \u25be"
+                        onClicked: {
+                            App.refreshCookieProfiles()
+                            wizardCookieMenu.profiles = App.cookieChoices
+                            wizardCookieMenu.popup(wizardCookieButton, 0,
+                                                   wizardCookieButton.height + 2)
+                        }
+
+                        ThemedMenu {
+                            id: wizardCookieMenu
+                            objectName: "wizardCookieMenu"
+                            implicitWidth: 430
+                            // Filled as it opens. Asking for the list reads every
+                            // browser's cookies, which a window that never opens
+                            // this menu has no reason to do.
+                            property var profiles: []
+
+                            Repeater {
+                                model: wizardCookieMenu.profiles
+
+                                ThemedMenuItem {
+                                    required property var modelData
+
+                                    text: modelData.label
+                                          + (modelData.current ? "   \u2713" : "")
+                                          + (modelData.state ? "      " + modelData.state : "")
+                                    onTriggered: {
+                                        App.setCookieProfile(modelData.path)
+                                        wizardCookieMenu.dismiss()
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Row {
-                visible: root.step === 1
-                spacing: 8
+                Row {
+                    visible: root.step === 1
+                    spacing: 8
 
-                FlatButton {
-                    id: importButton
-                    objectName: "wizardImport"
-                    text: App.importState === "done" ? "Import again" : "Import subscriptions"
-                    accent: App.importState !== "done"
-                    enabled: App.importState !== "working"
-                    onClicked: App.importSubscriptions()
+                    FlatButton {
+                        id: importButton
+                        objectName: "wizardImport"
+                        text: App.importState === "done" ? "Import again" : "Import subscriptions"
+                        accent: App.importState !== "done"
+                        enabled: App.importState !== "working"
+                        onClicked: App.importSubscriptions()
+                    }
+
+                    Label {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        objectName: "wizardImportState"
+                        // Whatever yt-dlp said, which can be a sentence.
+                        width: Math.max(0, page.width - importButton.width - 8)
+                        text: App.importMessage
+                        color: App.importState === "failed" ? Theme.colors.error : Theme.colors.text
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                    }
                 }
 
                 Label {
                     textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    objectName: "wizardImportState"
-                    // Whatever yt-dlp said, which can be a sentence.
-                    width: Math.max(0, page.width - importButton.width - 8)
-                    text: App.importMessage
-                    color: App.importState === "failed" ? Theme.colors.error : Theme.colors.text
-                    font.pixelSize: 13
-                    elide: Text.ElideRight
-                }
-            }
-
-            Label {
-                textFormat: Text.PlainText
-                visible: root.step === 1
-                width: parent.width
-                // The cookie source, always, because it is what the import
-                // needs rather than something to look at once it has gone
-                // wrong. A failure adds the reason underneath.
-                text: App.importState === "failed"
-                      ? "The list is read with the cookies of a browser profile signed in to "
-                        + "YouTube. Weave is reading " + App.cookieSource + ". If that is the "
-                        + "wrong browser, pick another one above. If that profile is signed "
-                        + "out, or the browser is holding the file open, the import fails "
-                        + "exactly like this. Sign in there, close the browser and try again."
-                      : "Read with the cookies of " + App.cookieSource
-                color: App.importState === "failed" ? Theme.colors.text : Theme.colors.textMuted
-                font.pixelSize: 12
-                lineHeight: 1.3
-                wrapMode: Text.Wrap
-            }
-
-            // ---- page 3, the themes, tried rather than described
-            // Bounded and scrolling, because this list is as long as the
-            // themes directory and a card of one size cannot grow with it.
-            Flickable {
-                objectName: "wizardThemes"
-                visible: root.step === 4
-                width: parent.width
-                height: Math.min(themeFlow.implicitHeight, 140)
-                contentHeight: themeFlow.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                interactive: contentHeight > height
-
-                Flow {
-                    id: themeFlow
+                    visible: root.step === 1
                     width: parent.width
-                    spacing: 6
+                    // The cookie source, always, because it is what the import
+                    // needs rather than something to look at once it has gone
+                    // wrong. A failure adds the reason underneath.
+                    text: App.importState === "failed"
+                          ? "The list is read with the cookies of a browser profile signed in to "
+                            + "YouTube. Weave is reading " + App.cookieSource + ". If that is the "
+                            + "wrong browser, pick another one above. If that profile is signed "
+                            + "out, or the browser is holding the file open, the import fails "
+                            + "exactly like this. Sign in there, close the browser and try again."
+                          : "Read with the cookies of " + App.cookieSource
+                    color: App.importState === "failed" ? Theme.colors.text : Theme.colors.textMuted
+                    font.pixelSize: 12
+                    lineHeight: 1.3
+                    wrapMode: Text.Wrap
+                }
 
-                    Repeater {
-                        model: Theme.names
+                // ---- page 4, the themes, tried rather than described
+                // Bounded and scrolling, because this list is as long as the
+                // themes directory and a card of one size cannot grow with it.
+                Flickable {
+                    objectName: "wizardThemes"
+                    visible: root.step === 4
+                    width: parent.width
+                    height: Math.min(themeFlow.implicitHeight, 140)
+                    contentHeight: themeFlow.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
 
-                        FlatButton {
-                            required property int index
-                            required property var modelData
+                    Flow {
+                        id: themeFlow
+                        width: parent.width
+                        spacing: 6
 
-                            objectName: "wizardTheme" + index
-                            text: modelData
-                            accent: modelData === Theme.current
-                            // Nothing is remembered here beyond what the
-                            // window already does. Choosing one is choosing it.
-                            onClicked: Theme.select(modelData)
+                        Repeater {
+                            model: Theme.names
+
+                            FlatButton {
+                                required property int index
+                                required property var modelData
+
+                                objectName: "wizardTheme" + index
+                                text: modelData
+                                accent: modelData === Theme.current
+                                // Nothing is remembered here beyond what the
+                                // window already does. Choosing one is choosing it.
+                                onClicked: Theme.select(modelData)
+                            }
                         }
                     }
                 }
-            }
 
-            // ---- page 3, where the suggestions come from
-            Row {
-                visible: root.step === 3
-                spacing: 8
+                // ---- page 3, where the suggestions come from
+                Row {
+                    visible: root.step === 3
+                    spacing: 8
 
-                FlatButton {
-                    objectName: "wizardSuggestAnonymous"
-                    text: "Anonymous"
-                    accent: !App.suggestFromAccount
-                    onClicked: App.setSuggestFromAccount(false)
+                    FlatButton {
+                        objectName: "wizardSuggestAnonymous"
+                        text: "Anonymous"
+                        accent: !App.suggestFromAccount
+                        onClicked: App.setSuggestFromAccount(false)
+                    }
+
+                    FlatButton {
+                        objectName: "wizardSuggestAccount"
+                        text: "From your account"
+                        accent: App.suggestFromAccount
+                        onClicked: App.setSuggestFromAccount(true)
+                    }
                 }
 
-                FlatButton {
-                    objectName: "wizardSuggestAccount"
-                    text: "From your account"
-                    accent: App.suggestFromAccount
-                    onClicked: App.setSuggestFromAccount(true)
-                }
-            }
+                // ---- page 2, Twitch
+                Row {
+                    visible: root.step === 2
+                    spacing: 8
 
-            // ---- page 2, Twitch
-            Row {
-                visible: root.step === 2
-                spacing: 8
+                    FlatButton {
+                        objectName: "wizardTwitch"
+                        text: App.twitchConnected ? "Connect again" : "Connect Twitch"
+                        accent: !App.twitchConnected
+                        onClicked: App.connectTwitch()
+                    }
 
-                FlatButton {
-                    objectName: "wizardTwitch"
-                    text: App.twitchConnected ? "Connect again" : "Connect Twitch"
-                    accent: !App.twitchConnected
-                    onClicked: App.connectTwitch()
-                }
-
-                Label {
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                    objectName: "wizardTwitchState"
-                    text: App.twitchStatus !== "" ? App.twitchStatus
-                                                  : (App.twitchConnected ? "connected"
-                                                                         : "not connected")
-                    color: Theme.colors.text
-                    font.pixelSize: 13
+                    Label {
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                        objectName: "wizardTwitchState"
+                        text: App.twitchStatus !== "" ? App.twitchStatus
+                                                      : (App.twitchConnected ? "connected"
+                                                                             : "not connected")
+                        color: Theme.colors.text
+                        font.pixelSize: 13
+                    }
                 }
             }
         }

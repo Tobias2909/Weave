@@ -419,7 +419,6 @@ Rectangle {
                     // Over the streamer's face as well, which is lifted above
                     // the frames and so would otherwise sit on top of it.
                     Rectangle {
-                        id: noteWash
                         objectName: "streamNote"
                         visible: App.cardNoteKey === streamCard.channelKey
                                  && App.cardNote !== "" && !startingWash.visible
@@ -527,20 +526,14 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 3
 
-                    Row {
+                    Label {
+                        textFormat: Text.PlainText
                         width: parent.width
-                        spacing: 6
-
-                        Label {
-                            textFormat: Text.PlainText
-                            width: parent.width
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: streamCard.name
-                            color: Theme.colors.text
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                        }
+                        text: streamCard.name
+                        color: Theme.colors.text
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
                     }
 
                     Label {

@@ -84,10 +84,12 @@ Popup {
                   ? (root.isGroup ? "There are no channels in it."
                                   : "There are no videos in it.")
                   : (root.isGroup
-                     ? root.members.length + " channel" + (root.members.length === 1 ? "" : "s")
-                       + " are in it, and every one of them is kept."
-                     : root.members.length + " video" + (root.members.length === 1 ? "" : "s")
-                       + " are in it, and every one of them is kept.")
+                     ? root.members.length
+                       + (root.members.length === 1 ? " channel is" : " channels are")
+                       + " in it, and every one of them is kept."
+                     : root.members.length
+                       + (root.members.length === 1 ? " video is" : " videos are")
+                       + " in it, and every one of them is kept.")
             color: Theme.colors.textMuted
             font.pixelSize: 12
             wrapMode: Text.Wrap

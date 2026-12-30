@@ -41,7 +41,8 @@ ThemedMenu {
     // does anyway.
     readonly property bool quickPick: true
     function takeQuickPick() {
-        var first = App.musicBoxes.length > 0 ? App.musicBoxes[0] : null
+        var all = App.musicBoxes
+        var first = all.length > 0 ? all[0] : null
         if (!first) {
             boxes.open()
             return

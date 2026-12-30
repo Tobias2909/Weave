@@ -18,6 +18,8 @@ Item {
     // The page that scrolls, and the grid inside it that holds the tiles.
     property Flickable list: null
     property Item grid: null
+    // What builds the tiles in the grid.
+    property Repeater tiles: null
     property int tileWidth: 132
     property int tileHeight: 132
     property int spacing: 10
@@ -147,6 +149,18 @@ Item {
         order.at = -1
         if (moves)
             order.dropped(was, to)
+    }
+
+    // Put down without moving anything. A new model builds the tiles again, so
+    // the one being carried is gone and the end of its drag never arrives.
+    function letGo() {
+        order.from = -1
+        order.at = -1
+    }
+
+    Connections {
+        target: order.tiles
+        function onModelChanged() { order.letGo() }
     }
 
     Timer {

@@ -29,6 +29,17 @@ Item {
     // What is typed in the box, and what is left after it. The filter is over
     // what is already stored, so it costs nothing and answers on the letter.
     property string query: ""
+    // Words typed for one channel mean nothing on the next, and with a handful
+    // of lists there is no field to clear them in. Remembered by the channel
+    // they were typed on, so going into a playlist and back keeps them.
+    readonly property string channel: App.channelInfo.key || ""
+    property string searched: ""
+    onChannelChanged: {
+        if (channel === "" || channel === searched)
+            return
+        searched = channel
+        findField.clear()
+    }
     readonly property var everyone: App.channelPlaylists
     readonly property var shown: {
         var wanted = root.query.trim().toLowerCase()

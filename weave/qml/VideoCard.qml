@@ -52,10 +52,6 @@ Rectangle {
     color: hover.hovered ? Theme.colors.surfaceRaised : Theme.colors.surface
     border.width: 1
     border.color: hover.hovered ? Theme.colors.accent : Theme.colors.border
-    // An announced stream is dimmed the same amount as something already
-    // watched, since it cannot be played yet either. On this palette a card
-    // sits close to the colour behind it, so raising this reads as almost no
-    // change at all and the separation was measured away at 0.75.
     // Only what has been watched. An announcement was dimmed too, on the
     // reasoning that it cannot be played yet, but a stream somebody is waiting
     // for is the opposite of something already dealt with and it read as a
@@ -65,8 +61,8 @@ Rectangle {
     HoverHandler { id: hover }
 
     TapHandler {
-        // Left click plays in mpv. That is the most common action, so it costs
-        // no extra step.
+        // Left click plays, in mpv or on the video page as the settings say.
+        // That is the most common action, so it costs no extra step.
         onTapped: card.playRequested()
     }
     TapHandler {
@@ -96,8 +92,6 @@ Rectangle {
                     // Pictures are served by the disk cache provider, so the
                     // source is already an image:// address.
                 }
-
-                // A moving thumbnail replaces the still on hover in a later step.
 
                 // Where playback stopped, read out of mpv's own resume files.
                 // Present only while a video is partially watched, because a

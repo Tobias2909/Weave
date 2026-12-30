@@ -10,6 +10,11 @@ Rectangle {
     // A right press on the picture, for the menu the video's card has.
     signal cardMenuRequested()
 
+    // Read once here. Every read off App runs the getter again, and that asks
+    // the database.
+    readonly property var detail: App.detail
+    readonly property var comments: App.detailComments
+
     // Read as a colour first. The roles are handed over as text, and asking
     // a piece of text for its red gives nothing, which builds a black bar.
     //
@@ -71,7 +76,6 @@ Rectangle {
     width: edgeDrag.active ? heldWidth : restingWidth
 
     Item {
-        id: grip
         anchors.left: parent.left
         anchors.leftMargin: -3
         width: 7
@@ -155,11 +159,11 @@ Rectangle {
                 width: parent.width
                 height: width * 9 / 16
                 radius: 8
-                source: App.detail.thumbnail ? App.detail.thumbnail : ""
+                source: panel.detail.thumbnail ? panel.detail.thumbnail : ""
 
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: if (App.detail.key) panel.cardMenuRequested()
+                    onTapped: if (panel.detail.key) panel.cardMenuRequested()
                 }
 
                 // What the menu did, said here as well: its card may be
@@ -168,7 +172,7 @@ Rectangle {
                     objectName: "detailNote"
                     anchors.fill: parent
                     radius: 8
-                    words: App.detail.key && App.cardNoteKey === App.detail.key
+                    words: panel.detail.key && App.cardNoteKey === panel.detail.key
                            ? App.cardNote : ""
                     busy: App.cardNoteBusy
                 }
@@ -178,7 +182,7 @@ Rectangle {
                 id: detailTitle
                 objectName: "detailTitle"
                 // Markup only when a channel's handle in it can be pressed.
-                readonly property string plain: App.detail.title ? App.detail.title : ""
+                readonly property string plain: panel.detail.title ? panel.detail.title : ""
                 readonly property string marked: App.titleLinks(plain)
                 width: parent.width
                 text: marked !== "" ? marked : plain
@@ -202,20 +206,20 @@ Rectangle {
                 spacing: 8
 
                 HoverHandler { id: channelHover }
-                TapHandler { onTapped: App.openChannel(App.detail.channelKey) }
+                TapHandler { onTapped: App.openChannel(panel.detail.channelKey) }
 
                 RoundedImage {
                     width: panel.sized(28)
                     height: panel.sized(28)
                     circle: true
-                    visible: App.detail.channelAvatar !== ""
-                    source: App.detail.channelAvatar ? App.detail.channelAvatar : ""
+                    visible: panel.detail.channelAvatar !== ""
+                    source: panel.detail.channelAvatar ? panel.detail.channelAvatar : ""
                 }
 
                 Label {
                     textFormat: Text.PlainText
                     anchors.verticalCenter: parent.verticalCenter
-                    text: App.detail.channelTitle ? App.detail.channelTitle : ""
+                    text: panel.detail.channelTitle ? panel.detail.channelTitle : ""
                     color: channelHover.hovered ? Theme.colors.text : Theme.colors.textMuted
                     font.pixelSize: panel.sized(13)
                     font.underline: channelHover.hovered
@@ -232,15 +236,15 @@ Rectangle {
                 textFormat: Text.PlainText
                 width: parent.width
                 readonly property var facts: [
-                    App.detail.startsText ? "Starts " + App.detail.startsText : "",
-                    App.detail.watchingText ? App.detail.watchingText + " watching now" : "",
-                    App.detail.gameText || "",
-                    App.detail.viewsText ? App.detail.viewsText + " views" : "",
-                    App.detail.likesText ? App.detail.likesText + " likes" : "",
-                    App.detail.dislikesText
-                        ? App.detail.dislikesText + " dislikes, estimated" : "",
-                    App.detail.durationText || "",
-                    App.detail.ageText || "",
+                    panel.detail.startsText ? "Starts " + panel.detail.startsText : "",
+                    panel.detail.watchingText ? panel.detail.watchingText + " watching now" : "",
+                    panel.detail.gameText || "",
+                    panel.detail.viewsText ? panel.detail.viewsText + " views" : "",
+                    panel.detail.likesText ? panel.detail.likesText + " likes" : "",
+                    panel.detail.dislikesText
+                        ? panel.detail.dislikesText + " dislikes, estimated" : "",
+                    panel.detail.durationText || "",
+                    panel.detail.ageText || "",
                 ].filter(function (one) { return one !== "" })
                 visible: facts.length > 0
                 text: facts.join("  \u00b7  ")
@@ -252,10 +256,10 @@ Rectangle {
             // The bell of its card, in words, since there is room for them.
             FlatButton {
                 objectName: "detailReminder"
-                readonly property string key: App.detail.key ? App.detail.key : ""
+                readonly property string key: panel.detail.key ? panel.detail.key : ""
                 // Asked again whenever the reminders change.
                 readonly property bool isSet: Reminders.count > 0 && Reminders.isSet(key)
-                visible: App.detail.isUpcoming === true || isSet
+                visible: panel.detail.isUpcoming === true || isSet
                 accent: isSet
                 text: isSet ? "Reminder set" : "Remind me"
                 hint: isSet ? "Press to remove it" : ""
@@ -271,10 +275,10 @@ Rectangle {
             Rectangle {
                 id: descriptionBox
                 objectName: "detailDescriptionBox"
-                readonly property string said: App.detail.descriptionText
-                                               ? App.detail.descriptionText : ""
+                readonly property string said: panel.detail.descriptionText
+                                               ? panel.detail.descriptionText : ""
                 // Another video is another description, which starts closed.
-                readonly property string forKey: App.detail.key ? App.detail.key : ""
+                readonly property string forKey: panel.detail.key ? panel.detail.key : ""
                 property bool open: false
                 onForKeyChanged: descriptionBox.open = false
                 visible: said !== ""
@@ -371,14 +375,14 @@ Rectangle {
             Label {
                 textFormat: Text.PlainText
                 width: parent.width
-                visible: !App.detailLoading && App.detailComments.length === 0
+                visible: !App.detailLoading && panel.comments.length === 0
                 text: "No comments to show."
                 color: Theme.colors.textMuted
                 font.pixelSize: panel.sized(12)
             }
 
             Repeater {
-                model: App.detailComments
+                model: panel.comments
                 CommentThread {
                     required property var modelData
                     width: body.width
@@ -390,7 +394,7 @@ Rectangle {
             }
 
             FlatButton {
-                visible: App.detailComments.length > 0
+                visible: panel.comments.length > 0
                 enabled: !App.detailLoading
                 text: App.detailLoading ? "Loading" : "Show more"
                 onClicked: App.loadMoreComments()

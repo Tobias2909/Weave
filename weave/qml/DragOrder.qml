@@ -131,6 +131,21 @@ Item {
             order.dropped(was, to)
     }
 
+    // Put down without moving anything. A list handed a new model builds its
+    // rows again, so the row being carried is gone and the end of its drag
+    // never arrives.
+    function letGo() {
+        order.from = -1
+        order.at = -1
+    }
+
+    Connections {
+        target: order.list
+        // A plain Flickable has no model to report.
+        ignoreUnknownSignals: true
+        function onModelChanged() { order.letGo() }
+    }
+
     // The scrolling near an edge, and keeping the landing place right while
     // the list scrolls under a still pointer, wheel included.
     Timer {

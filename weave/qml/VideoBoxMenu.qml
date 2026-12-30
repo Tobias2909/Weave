@@ -33,7 +33,8 @@ ThemedMenu {
     // menu opens instead, with its New box.
     readonly property bool quickPick: true
     function takeQuickPick() {
-        var first = App.boxes.length > 0 ? App.boxes[0] : null
+        var all = App.boxes
+        var first = all.length > 0 ? all[0] : null
         if (!first) {
             boxes.open()
             return

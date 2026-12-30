@@ -209,12 +209,15 @@ Flickable {
 
         ThemedMenuItem {
             objectName: "channelMusicFavorite"
-            readonly property bool kept: root.asked >= 0 && root.askedGroup >= 0
-                                         && App.channelGroupSongIsFavorite(
-                                                root.askedGroup, root.asked)
+            // Read from the ticks of the menu below, which are asked for at
+            // every opening. A call here would be answered once and kept until
+            // the pointer asked about another tile.
+            readonly property bool kept: channelBoxMenu.holding.indexOf(0) >= 0
             text: kept ? "Remove from favorites" : "Add to favorites"
             onTriggered: {
-                App.favoriteChannelGroupSong(root.askedGroup, root.asked)
+                // The first of the boxes is the favorites.
+                App.putSongInBox(channelBoxMenu.where, channelBoxMenu.first,
+                                 channelBoxMenu.second, 0)
                 songMenu.dismiss()
             }
         }

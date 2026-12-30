@@ -294,12 +294,19 @@ Item {
 
                 Repeater {
                     model: App.schedule
-                    Row {
+                    // A Flow, so a page too narrow for the columns carries
+                    // them onto a second line rather than past its edge.
+                    Flow {
+                        id: asked
                         width: body.width
                         spacing: 12
+                        // What the columns between the name and the error take,
+                        // gaps included.
+                        readonly property int fixedColumns: 624
                         Label {
                             textFormat: Text.PlainText
-                            width: 240
+                            // Gives way before the times beside it do.
+                            width: Math.max(140, Math.min(240, asked.width - asked.fixedColumns))
                             text: modelData.title
                             color: Theme.colors.text
                             font.pixelSize: 12
@@ -342,11 +349,17 @@ Item {
                             font.pixelSize: 12
                         }
                         Label {
+                            objectName: "scheduleError"
                             textFormat: Text.PlainText
+                            // What is left of the line, or a line of its own
+                            // when that is too little to read in.
+                            readonly property real room: asked.width - 240 - asked.fixedColumns - 12
+                            visible: modelData.error !== ""
+                            width: room >= 160 ? room : asked.width
                             text: modelData.error
                             color: Theme.colors.error
                             font.pixelSize: 11
-                            elide: Text.ElideRight
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
