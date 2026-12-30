@@ -99,23 +99,10 @@ Rectangle {
 
     // A wheel over the sidebar moves the selection rather than scrolling
     // the list, which is what makes stepping through the boxes and back to
-    // All a single gesture. Small touchpad deltas are accumulated so one
-    // flick does not jump several entries. The mark goes with the wheel
-    // and the page follows once it rests, see `Bridge.stepSelection`.
-    WheelHandler {
-        property real carried: 0
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: function (event) {
-            carried += event.angleDelta.y
-            while (carried >= 120) {
-                carried -= 120
-                App.stepSelection(-1)
-            }
-            while (carried <= -120) {
-                carried += 120
-                App.stepSelection(1)
-            }
-        }
+    // All a single gesture. The mark goes with the wheel and the page follows
+    // once it rests, see `Bridge.stepSelection`.
+    NotchWheel {
+        onNotched: (up) => App.stepSelection(-up)
     }
 
     // A newer release than the one running. At the foot of the panel

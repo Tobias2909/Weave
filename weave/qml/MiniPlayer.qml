@@ -196,18 +196,9 @@ Rectangle {
         }
         // The wheel over the bar moves along the track, in seconds rather than
         // in a share of it, since the gesture is the same whatever is playing.
-        // Carried the way the volume carries its own, so a touchpad, which
-        // sends one turn as a pile of small ones, moves once rather than not
-        // at all.
-        WheelHandler {
+        NotchWheel {
             objectName: "musicScrubWheel"
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            property real carried: 0
-            onWheel: function (event) {
-                carried += event.angleDelta.y
-                while (carried >= 120) { carried -= 120; Audio.nudgeSeek(1) }
-                while (carried <= -120) { carried += 120; Audio.nudgeSeek(-1) }
-            }
+            onNotched: (up) => Audio.nudgeSeek(up)
         }
     }
 
@@ -583,14 +574,8 @@ Rectangle {
             onMoved: Audio.setVolume(value)
 
             // A notch is five, so it can be tuned without aiming.
-            WheelHandler {
-                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                property real carried: 0
-                onWheel: function (event) {
-                    carried += event.angleDelta.y
-                    while (carried >= 120) { carried -= 120; Audio.nudgeVolume(1) }
-                    while (carried <= -120) { carried += 120; Audio.nudgeVolume(-1) }
-                }
+            NotchWheel {
+                onNotched: (up) => Audio.nudgeVolume(up)
             }
         }
 

@@ -806,14 +806,8 @@ Item {
                     }
                     onReleased: Video.holdFast(false)
                     onCanceled: Video.holdFast(false)
-                    WheelHandler {
-                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                        property real carried: 0
-                        onWheel: function (event) {
-                            carried += event.angleDelta.y
-                            while (carried >= 120) { carried -= 120; Video.nudgeVolume(1) }
-                            while (carried <= -120) { carried += 120; Video.nudgeVolume(-1) }
-                        }
+                    NotchWheel {
+                        onNotched: (up) => Video.nudgeVolume(up)
                     }
                 }
 

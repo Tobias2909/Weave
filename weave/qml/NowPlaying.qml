@@ -1231,21 +1231,8 @@ Item {
 
                     // A notch is five, the same as the bar's own slider,
                     // so the two do not disagree about what a notch means.
-                    WheelHandler {
-                        acceptedDevices: PointerDevice.Mouse
-                                         | PointerDevice.TouchPad
-                        property real carried: 0
-                        onWheel: function (event) {
-                            carried += event.angleDelta.y
-                            while (carried >= 120) {
-                                carried -= 120
-                                Audio.nudgeVolume(1)
-                            }
-                            while (carried <= -120) {
-                                carried += 120
-                                Audio.nudgeVolume(-1)
-                            }
-                        }
+                    NotchWheel {
+                        onNotched: (up) => Audio.nudgeVolume(up)
                     }
                 }
                 // Says the picture is held, and how fast it runs for it.

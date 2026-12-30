@@ -239,15 +239,9 @@ Item {
             // way for a touchpad. Here rather than on the bar, so the strip
             // above and below it that takes a press takes the wheel too, and
             // the volume the picture gives the wheel does not.
-            WheelHandler {
+            NotchWheel {
                 objectName: "watchScrubWheel"
-                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                property real carried: 0
-                onWheel: function (event) {
-                    carried += event.angleDelta.y
-                    while (carried >= 120) { carried -= 120; Video.nudgeSeek(1) }
-                    while (carried <= -120) { carried += 120; Video.nudgeSeek(-1) }
-                }
+                onNotched: (up) => Video.nudgeSeek(up)
             }
         }
     }
@@ -418,14 +412,8 @@ Item {
                     radius: 6
                     color: "#f2f2f2"
                 }
-                WheelHandler {
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    property real carried: 0
-                    onWheel: function (event) {
-                        carried += event.angleDelta.y
-                        while (carried >= 120) { carried -= 120; Video.nudgeVolume(1) }
-                        while (carried <= -120) { carried += 120; Video.nudgeVolume(-1) }
-                    }
+                NotchWheel {
+                    onNotched: (up) => Video.nudgeVolume(up)
                 }
             }
         }
