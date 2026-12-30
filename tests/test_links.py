@@ -100,21 +100,23 @@ class TheBrowserIsOnlyEverGivenAnAddress(unittest.TestCase):
     handed to the desktop is acted on by whatever is registered for it."""
 
     def setUp(self):
-        from weave.ui import bridge as module
+        from weave.ui.areas import links
 
         self.opened = []
-        self.was = module.QDesktopServices.openUrl
-        module.QDesktopServices.openUrl = lambda url: self.opened.append(url.toString())
-        self.module = module
+        self.was = links.QDesktopServices.openUrl
+        links.QDesktopServices.openUrl = lambda url: self.opened.append(url.toString())
+        self.module = links
         self.addCleanup(self.restore)
 
     def restore(self):
         self.module.QDesktopServices.openUrl = self.was
 
     def open(self, address):
-        bridge = self.module.Bridge.__new__(self.module.Bridge)
+        from weave.ui.bridge import Bridge
+
+        bridge = Bridge.__new__(Bridge)
         bridge._set_status = lambda *_a, **_k: None
-        self.module.Bridge.openLink(bridge, address)
+        Bridge.openLink(bridge, address)
         return self.opened
 
     def test_an_ordinary_address_is_opened(self):

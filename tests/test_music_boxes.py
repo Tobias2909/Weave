@@ -14,7 +14,9 @@ from pathlib import Path
 from unittest import mock
 
 from weave.db import Database
-from weave.ui.bridge import FAVORITES, FAVORITES_BOX, Bridge
+from weave.ui.areas.songboxes import FAVORITES_BOX
+from weave.ui.bridge import Bridge
+from weave.ui.names import FAVORITES
 
 from .support import scratch_db
 

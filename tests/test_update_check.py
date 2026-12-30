@@ -17,7 +17,8 @@ from weave.config import Config
 from weave.db import Database
 from weave import doctor
 from weave.sources import release
-from weave.ui.bridge import UPDATE_INTERVAL_S, Bridge
+from weave.ui.areas.upkeep import UPDATE_INTERVAL_S
+from weave.ui.bridge import Bridge
 
 _app = QCoreApplication.instance() or QCoreApplication([])
 

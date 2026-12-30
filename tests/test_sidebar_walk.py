@@ -9,8 +9,8 @@ import unittest
 from PySide6.QtCore import QCoreApplication, QObject, QTimer
 
 from weave.config import Config
-from weave.ui.bridge import (ALL, BOX, HISTORY, MUSIC, PLAYLIST, RECOMMENDED, SETTINGS,
-                             WALK_REST_MS, Bridge)
+from weave.ui.bridge import WALK_REST_MS, Bridge
+from weave.ui.names import ALL, BOX, HISTORY, MUSIC, PLAYLIST, RECOMMENDED, SETTINGS
 
 from .support import scratch_db
 

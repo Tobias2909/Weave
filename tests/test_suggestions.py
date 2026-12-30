@@ -44,7 +44,7 @@ class State:
 
 
 def make_bridge():
-    from weave.ui import bridge as module
+    from weave.ui.areas import finding as module
     from weave.ui.bridge import Bridge
 
     made = Bridge.__new__(Bridge)

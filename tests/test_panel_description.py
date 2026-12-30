@@ -79,7 +79,7 @@ class TheDescription(unittest.TestCase):
             made._detail_threads = 5
             made._launch = lambda _worker: None
             with self.subTest(status=status), \
-                    mock.patch("weave.ui.bridge.DetailFetcher") as fetcher:
+                    mock.patch("weave.ui.areas.panel.DetailFetcher") as fetcher:
                 Bridge._start_detail(made)
                 self.assertIs(fetcher.call_args.kwargs["announced"], announced)
 

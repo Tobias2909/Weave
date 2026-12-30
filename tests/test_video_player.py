@@ -1136,7 +1136,8 @@ class TheVideoPageTabs(unittest.TestCase):
     KEY = "yt:aaaaaaaaaaa"
 
     def make(self, key=KEY):
-        from weave.ui.bridge import WATCHING, Bridge
+        from weave.ui.bridge import Bridge
+        from weave.ui.names import WATCHING
 
         class Video:
             def __init__(self):
@@ -1228,7 +1229,7 @@ class TheVideoPageTabs(unittest.TestCase):
 
         bridge = self.make()
         bridge._detail_key = "yt:ccccccccccc"
-        with mock.patch("weave.ui.bridge.DetailFetcher") as fetcher:
+        with mock.patch("weave.ui.areas.watching.DetailFetcher") as fetcher:
             Bridge.readWatchComments(bridge)
         self.assertEqual(len(bridge.launched), 1)
         self.assertEqual(fetcher.call_args.args[2:5],
@@ -1412,7 +1413,8 @@ class QueuedFromTheWindow(unittest.TestCase):
     song watched as a video, in either place videos play."""
 
     def make(self, chosen, rows=(), queued=False):
-        from weave.ui.bridge import BOX, Bridge
+        from weave.ui.bridge import Bridge
+        from weave.ui.names import BOX
 
         class Player:
             command = ["mpv"]
@@ -1505,7 +1507,7 @@ class QueuedFromTheWindow(unittest.TestCase):
         self.assertEqual(bridge._video.calls, [])
 
     def test_play_all_is_only_a_box_s(self):
-        from weave.ui.bridge import ALL
+        from weave.ui.names import ALL
 
         bridge = self.make("weave", [card("a")])
         bridge._view_kind = ALL
@@ -1543,7 +1545,7 @@ class QueuedFromTheWindow(unittest.TestCase):
 
     def listening(self, chosen):
         """The music half of the history, where a press listens."""
-        from weave.ui.bridge import HISTORY
+        from weave.ui.names import HISTORY
 
         bridge = self.make(chosen, [card("a")])
         bridge._view_kind = HISTORY

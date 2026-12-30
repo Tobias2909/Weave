@@ -12,7 +12,8 @@ from PySide6.QtCore import QObject
 
 from weave.poller import SongSide
 from weave.sources import ytmusic
-from weave.ui.bridge import REST, Bridge, sung_at
+from weave.ui.areas.panel import REST, sung_at
+from weave.ui.bridge import Bridge
 
 
 class Line:

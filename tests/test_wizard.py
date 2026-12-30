@@ -13,7 +13,8 @@ from PySide6.QtCore import QCoreApplication, QObject
 
 from weave.config import Config
 from weave.db import Database
-from weave.ui.bridge import WIZARD_LAST, Bridge
+from weave.ui.areas.upkeep import WIZARD_LAST
+from weave.ui.bridge import Bridge
 
 _app = QCoreApplication.instance() or QCoreApplication([])
 

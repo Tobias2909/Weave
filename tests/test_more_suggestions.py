@@ -121,7 +121,7 @@ class Bridge:
         # the worker that just answered has not finished yet. Here it is run
         # straight away, so the test sees what it asked for and no timer is
         # left holding a callback after the interpreter has gone.
-        from weave.ui import bridge as module
+        from weave.ui.areas import finding as module
 
         class Now:
             @staticmethod

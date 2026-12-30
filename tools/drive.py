@@ -2070,7 +2070,7 @@ class Smoke:
         """
         from weave import paths
         from weave.db import Database
-        from weave.ui.bridge import MEMBERS_NOTICE
+        from weave.ui.areas.watching import MEMBERS_NOTICE
 
         step("a members video in a playlist")
         listed = Database(paths.DB_FILE)
@@ -2096,7 +2096,7 @@ class Smoke:
         # first opens to everybody later, and the card says so while it is.
         # Offline the question cannot be answered, so the mark is taken at its
         # word and the press is refused with the reason.
-        from weave.ui.bridge import CHECKING_MEMBERS_NOTE
+        from weave.ui.areas.watching import CHECKING_MEMBERS_NOTE
 
         bridge._set_notice("")
         bridge.play("yt:smokememb01")
@@ -2661,7 +2661,7 @@ class Smoke:
         # it can be seen. At the foot of the window it went unnoticed. Handed
         # over rather than asked for, since the walk is offline; what is
         # checked is where the words land and that the answer takes them away.
-        from weave.ui.bridge import RECOMMENDED
+        from weave.ui.names import RECOMMENDED
 
         bridge._set_page_reading(RECOMMENDED, "", "Asking YouTube what it suggests")
         settle(0.3)
@@ -4448,7 +4448,7 @@ class Smoke:
         # is its channel's page, which is what a press hands mpv too.
         from PySide6.QtGui import QGuiApplication
 
-        from weave.ui.bridge import COPIED_LIVE_NOTE
+        from weave.ui.areas.live import COPIED_LIVE_NOTE
 
         QGuiApplication.clipboard().setText("")
         self.check("its menu offers to share it too",
@@ -4810,7 +4810,7 @@ class Smoke:
             settle(0.3)
             # Reading it again is said beside the button, and only over the
             # half being read.
-            from weave.ui.bridge import HISTORY
+            from weave.ui.names import HISTORY
 
             reading = find(window, "historyReading")
             bridge._set_page_reading(HISTORY, "videos", "Reading your history")

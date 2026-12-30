@@ -920,6 +920,10 @@ class WorkerRuns(unittest.TestCase):
         stand in for the step that reads it. So every underscore attribute a
         class reads has to be set up in its constructor or a base class's, be
         named in __slots__, or be defined on the class itself.
+
+        The bridge is made of areas that only ever exist together, so what one
+        of them reads may be set up by any of the others, and each sets up its
+        own share in a `_set_up_` method the constructor calls.
         """
         import ast
 
@@ -929,12 +933,22 @@ class WorkerRuns(unittest.TestCase):
                 if isinstance(node, ast.ClassDef):
                     found.setdefault(node.name, []).append(node)
 
+        [whole] = found["Bridge"]
+        areas = {base.id for base in whole.bases if base.id.endswith("Area")}
+        self.assertGreater(len(areas), 10)
+        # Only what the constructor really calls counts as set up.
+        set_up = {node.func.attr for node in ast.walk(next(
+                      one for one in whole.body
+                      if isinstance(one, ast.FunctionDef) and one.name == "__init__"))
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr.startswith("_set_up_")}
+
         def own(cls: ast.ClassDef) -> set[str]:
             names: set[str] = set()
             for node in cls.body:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     names.add(node.name)
-                    if node.name != "__init__":
+                    if node.name != "__init__" and node.name not in set_up:
                         continue
                     names.update(sub.attr for sub in ast.walk(node)
                                  if isinstance(sub, ast.Attribute)
@@ -969,8 +983,22 @@ class WorkerRuns(unittest.TestCase):
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
             and isinstance(node.value, ast.Name) and node.value.id == "self"
             and node.attr.startswith("_") and not node.attr.startswith("__")
-            and node.attr not in known(cls))
+            and node.attr not in known(whole if name in areas else cls))
         self.assertEqual(unset, [])
+
+    def test_no_two_areas_of_the_bridge_define_the_same_name(self):
+        """The one named first would silently stand in for the other."""
+        from weave.ui.bridge import Bridge
+
+        where: dict[str, list[str]] = {}
+        for part in Bridge.__mro__:
+            if not part.__module__.startswith("weave.ui"):
+                continue
+            for name in vars(part):
+                if not name.startswith("__") and name != "staticMetaObject":
+                    where.setdefault(name, []).append(part.__name__)
+        self.assertGreater(len(where), 500)
+        self.assertEqual({name: parts for name, parts in where.items() if len(parts) > 1}, {})
 
     def test_every_worker_that_counts_requests_is_run_here(self):
         """A worker that counts requests has to be run by a test, or the next
@@ -1046,7 +1074,7 @@ class WorkerRuns(unittest.TestCase):
         cancelled, and every one of them has to put the flag back down, or the
         line stays up for the rest of the evening.
         """
-        from weave.ui import bridge as bridge_module
+        from weave.ui.areas import live
         from weave.ui.bridge import Bridge
 
         class Recorder:
@@ -1107,7 +1135,7 @@ class WorkerRuns(unittest.TestCase):
             bridge.sender = lambda: None
             return bridge
 
-        self.patch(bridge_module, "LiveWatcher", Watcher)
+        self.patch(live, "LiveWatcher", Watcher)
 
         # The success path. Results arrive and the line goes.
         bridge = make()

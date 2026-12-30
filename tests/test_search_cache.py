@@ -17,7 +17,8 @@ import unittest
 from PySide6.QtCore import QCoreApplication
 
 from weave.sources.search import Filters
-from weave.ui.bridge import SEARCH_KEEP_S, SEARCH_TRUST_S, Bridge
+from weave.ui.areas.finding import SEARCH_KEEP_S, SEARCH_TRUST_S
+from weave.ui.bridge import Bridge
 
 from . import support
 

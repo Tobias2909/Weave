@@ -7,6 +7,7 @@ nothing at all, and a list, a search or a channel opened while another was
 being read was never read and showed what was there before.
 """
 
+import sys
 import tempfile
 import time
 import unittest
@@ -18,8 +19,10 @@ from PySide6.QtCore import QCoreApplication
 from weave.config import Config
 from weave.db import Database
 from weave.sources import search as search_source
-from weave.ui import bridge as module
-from weave.ui.bridge import CHANNEL, PLAYLIST, SEARCH, Bridge
+from weave.ui.areas import music
+from weave.ui.bridge import Bridge
+from weave.ui.names import CHANNEL, PLAYLIST, SEARCH
+from weave.ui.navigation import MusicList
 
 _app = QCoreApplication.instance() or QCoreApplication([])
 
@@ -92,12 +95,18 @@ class Base(unittest.TestCase):
         self.db = Database(Path(tmp.name) / "weave.db")
         self.addCleanup(self.db.close)
         Asked.made = []
+        # A worker is replaced in every part of the bridge that starts it.
+        parts = {sys.modules[part.__module__] for part in Bridge.__mro__
+                 if part.__module__.startswith("weave.ui")}
         for kind in self.KINDS:
-            patched = mock.patch.object(module, kind, Asked)
-            patched.start()
-            self.addCleanup(patched.stop)
+            starting = [part for part in parts if hasattr(part, kind)]
+            self.assertTrue(starting, f"nothing starts a {kind}")
+            for part in starting:
+                patched = mock.patch.object(part, kind, Asked)
+                patched.start()
+                self.addCleanup(patched.stop)
         # Without what it sets off a few seconds after it is made.
-        with mock.patch.object(module.QTimer, "singleShot"):
+        with mock.patch("weave.ui.bridge.QTimer.singleShot"):
             self.bridge = Bridge(self.db, Config(raw={}), mock.Mock(), mock.Mock())
         self.addCleanup(self.bridge.shutdown)
         # Whatever it starts by itself is not what is looked at here.
@@ -136,8 +145,8 @@ class Music(Base):
         self.assertEqual(len(self.asked()), 1)
 
     def test_a_second_list_is_read_and_shown(self):
-        first = module.MusicList("playlist", "PL1", "First")
-        second = module.MusicList("playlist", "PL2", "Second")
+        first = MusicList("playlist", "PL1", "First")
+        second = MusicList("playlist", "PL2", "Second")
         self.bridge._music_list = first
         self.bridge._fetch_music_list(first)
         self.bridge._music_list = second
@@ -152,7 +161,7 @@ class Music(Base):
     def test_the_shelves_in_hand_are_not_gathered_on_every_visit(self):
         self.bridge._shelves = [{"title": "One", "items": []}]
         self.bridge._shelves_age = int(time.time()) - 60
-        with mock.patch.object(module, "MusicHome", Asked):
+        with mock.patch.object(music, "MusicHome", Asked):
             self.bridge.loadHome()
             self.assertEqual(self.asked(), [])
             self.bridge.loadHome(force=True)

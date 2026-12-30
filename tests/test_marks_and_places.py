@@ -19,7 +19,8 @@ from PySide6.QtCore import QCoreApplication, QObject
 from tests.support import scratch_db
 from weave.config import Config
 from weave.player.mpv import Player
-from weave.ui.bridge import SEARCH, Bridge
+from weave.ui.bridge import Bridge
+from weave.ui.names import SEARCH
 from weave.ui.feed_model import FeedModel
 
 _app = QCoreApplication.instance() or QCoreApplication([])

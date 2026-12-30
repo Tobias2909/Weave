@@ -8,8 +8,9 @@ from PySide6.QtCore import QObject
 
 from weave.config import Config
 from weave.sources import watchnext
-from weave.ui.bridge import (ALL, BOX, COMPANION, COMPANION_CHIP_STATE, HISTORY, MUSIC,
-                             RECOMMENDED, WATCHING, WATCH_CHIP_STATE, Bridge)
+from weave.ui.areas.companion import COMPANION_CHIP_STATE, WATCH_CHIP_STATE
+from weave.ui.bridge import Bridge
+from weave.ui.names import ALL, BOX, COMPANION, HISTORY, MUSIC, RECOMMENDED, WATCHING
 
 from .support import scratch_db
 

@@ -15,7 +15,8 @@ from PySide6.QtCore import QObject
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from weave.poller import SongSide
-from weave.ui.bridge import ALL, MUSIC, NOWPLAYING, Bridge
+from weave.ui.bridge import Bridge
+from weave.ui.names import ALL, MUSIC, NOWPLAYING
 
 
 class Recorder:
@@ -527,12 +528,14 @@ class EveryQueueEntryCarriesItsArtist(unittest.TestCase):
     """
 
     def test_no_builder_forgets_it(self) -> None:
-        source = (Path(__file__).resolve().parent.parent
-                  / "weave" / "ui" / "bridge.py").read_text()
+        where = Path(__file__).resolve().parent.parent / "weave" / "ui"
+        files = [where / "bridge.py", *sorted((where / "areas").glob("*.py"))]
+        source = "\n".join(one.read_text() for one in files)
         # Every entry handed to the player has an address built this way, which
         # is what makes it findable without parsing the whole file.
         marker = 'ids.watch_url("youtube"'
         missing = []
+        seen = 0
         at = source.find(marker)
         while at >= 0:
             # The dict this address is written inside, found by walking back
@@ -548,6 +551,8 @@ class EveryQueueEntryCarriesItsArtist(unittest.TestCase):
                 if '"key"' in entry and '"artistId"' not in entry:
                     missing.append(entry.strip().splitlines()[0].strip())
             at = source.find(marker, at + 1)
+            seen += 1
+        self.assertGreater(seen, 5, "the builders moved and this reads the wrong files")
         self.assertEqual(missing, [], "a queue entry was built with no artist address")
 
 
