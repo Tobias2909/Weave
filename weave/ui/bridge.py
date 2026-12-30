@@ -933,9 +933,6 @@ class Bridge(QObject):
     def _get_can_go_back(self) -> bool:
         return self._nav.can_go_back()
 
-    def _get_can_go_forward(self) -> bool:
-        return self._nav.can_go_forward()
-
     def _get_channel_info(self) -> dict:
         if self._view_kind != CHANNEL:
             return {}
@@ -1294,7 +1291,6 @@ class Bridge(QObject):
         "length": self._search_filters.length}, notify=viewChanged)
     channelInfo = Property("QVariantMap", _get_channel_info, notify=viewChanged)
     canGoBack = Property(bool, _get_can_go_back, notify=navChanged)
-    canGoForward = Property(bool, _get_can_go_forward, notify=navChanged)
 
     def _live_rows(self) -> list[dict]:
         if not self._live_collapsed:
@@ -1361,14 +1357,10 @@ class Bridge(QObject):
     def _get_live_collapsed(self) -> bool:
         return self._live_collapsed
 
-    def _get_live_checking(self) -> bool:
-        return self._live_checking
-
     liveCollapsed = Property(bool, _get_live_collapsed, notify=liveChanged)
     # Every card at once rather than one row of them, kept like the folding.
     liveAll = Property(bool, lambda self: self._live_all, notify=liveChanged)
     liveShowHidden = Property(bool, lambda self: self._live_show_hidden, notify=liveChanged)
-    liveChecking = Property(bool, _get_live_checking, notify=liveChanged)
 
     def _get_live_ready(self) -> bool:
         return self._live_ready
@@ -1703,9 +1695,6 @@ class Bridge(QObject):
     def _get_searching(self) -> bool:
         return self._searching
 
-    def _get_sources(self) -> list:
-        return self._db.sources()
-
     def _hidden_shelves(self) -> set[str]:
         stored = self._db.get_state("music_shelves_hidden")
         try:
@@ -1822,7 +1811,6 @@ class Bridge(QObject):
     musicLabel = Property(str, _get_results_label, notify=musicChanged)
     musicResults = Property("QVariantList", _get_results, notify=musicChanged)
     musicSearching = Property(bool, _get_searching, notify=musicChanged)
-    audioSources = Property("QVariantList", _get_sources, notify=musicChanged)
 
     def _get_scroll_rows(self) -> float:
         return self._cfg.scroll_rows_per_notch
@@ -2548,11 +2536,6 @@ class Bridge(QObject):
     def selectPlaylist(self, playlist_id: str) -> None:
         if playlist_id:
             self._set_view(PLAYLIST, -1, "", playlist_id)
-
-    @Slot(str, int)
-    def movePlaylist(self, playlist_id: str, delta: int) -> None:
-        if self._db.move_playlist(playlist_id, delta):
-            self.playlistsChanged.emit()
 
     @Slot(str, str)
     def movePlaylistTo(self, playlist_id: str, target_id: str) -> None:
@@ -4293,9 +4276,6 @@ class Bridge(QObject):
         self.channelTabChanged.emit()
         self._set_status(message)
 
-    def _get_channel_music(self) -> list:
-        return list(self._channel_music)
-
     def _get_channel_music_groups(self) -> list:
         return list(self._channel_music_groups)
 
@@ -4311,8 +4291,6 @@ class Bridge(QObject):
             return ""
         return self._channel_music_name
 
-    channelMusic = Property("QVariantList", _get_channel_music,
-                            notify=channelTabChanged)
     # The same songs, arranged as the records they came out on. The flat list
     # above is what the queue and the favourites are built from; this is what
     # the page draws.
@@ -6272,23 +6250,6 @@ class Bridge(QObject):
             lambda message: self._music_trouble(f"could not load the shelves, {message}"))
         self._launch(self._home)
 
-    @Slot(str, int)
-    def moveShelf(self, title: str, direction: int) -> None:
-        """Shift one section up or down. Kept by name, so it survives the
-        shelves themselves changing."""
-        titles = [shelf["title"] for shelf in self._arranged_shelves()]
-        if title not in titles:
-            return
-        at = titles.index(title)
-        to = max(0, min(len(titles) - 1, at + (1 if direction > 0 else -1)))
-        if to == at:
-            return
-        titles.insert(to, titles.pop(at))
-        # Only what is actually on screen is kept, so an order cannot collect
-        # names of sections that have gone.
-        self._db.set_state("music_shelf_order", json.dumps(titles))
-        self.musicChanged.emit()
-
     @Slot()
     def resetShelfOrder(self) -> None:
         self._db.set_state("music_shelf_order", "")
@@ -6433,68 +6394,6 @@ class Bridge(QObject):
             self._set_notice(f"Added {len(tracks)} songs to the queue", clear_after_s=4)
         return True
 
-    @Slot(int, int, bool)
-    def queueShelfItem(self, shelf_index: int, item_index: int,
-                       play_next: bool = False) -> None:
-        """From a tile. Only a song, since a list is not one thing to queue."""
-        try:
-            item = self._get_shelves()[shelf_index]["items"][item_index]
-        except (IndexError, KeyError, TypeError):
-            return
-        video = item.get("videoId")
-        if not video:
-            self._set_notice("Only a song can be queued, not a whole list",
-                             clear_after_s=4)
-            return
-        self._queue_track({
-            "key": f"yt:{video}", "title": item.get("title", ""),
-            "artist": item.get("subtitle", ""), "thumbnail": item.get("thumbnail", ""),
-            # Carried here as well. Built without it, a song queued from a tile
-            # reached the bar and the queue with no address behind its name, so
-            # the name sat there looking like every other one and did nothing.
-            "artistId": item.get("artistId", ""),
-            "live": False, "url": ids.watch_url("youtube", video),
-        }, play_next)
-
-    @Slot(int, bool)
-    def queueResult(self, index: int, play_next: bool = False) -> None:
-        """From a row in a list that was opened."""
-        try:
-            row = self._results[index]
-        except (IndexError, TypeError):
-            return
-        found = self._track_items([row])
-        self._queue_track(found[0] if found else None, play_next)
-
-    @Slot(int, int)
-    def watchShelfItem(self, shelf_index: int, item_index: int) -> None:
-        """A song from a tile, handed to mpv as the video it is."""
-        try:
-            item = self._get_shelves()[shelf_index]["items"][item_index]
-        except (IndexError, KeyError, TypeError):
-            return
-        video = item.get("videoId")
-        if not video:
-            self._set_notice("Only a song can be watched, not a whole list",
-                             clear_after_s=4)
-            return
-        self._watch_song(f"yt:{video}", str(item.get("title") or ""),
-                         song={"key": f"yt:{video}", "title": item.get("title"),
-                               "artist": item.get("subtitle"),
-                               "thumbnail": item.get("thumbnail")})
-
-    @Slot(int)
-    def watchResult(self, index: int) -> None:
-        """A song from a row in a list that was opened, handed to mpv."""
-        try:
-            row = self._results[index]
-        except (IndexError, TypeError):
-            return
-        found = self._track_items([row])
-        if found:
-            self._watch_song(str(found[0].get("key") or ""), str(found[0].get("title") or ""),
-                             bool(found[0].get("live")), song=found[0])
-
     def _watch_song(self, key: str, title: str, live: bool = False,
                     song: dict | None = None) -> None:
         """Play a song as a video, the way pressing a card does, wherever
@@ -6620,21 +6519,6 @@ class Bridge(QObject):
         if asked and ids.CHANNEL_ID.match(asked) and self._here() == self._looking_from:
             self.openChannel(ids.channel_key(asked))
 
-    @Slot(int)
-    def playChannelMusic(self, index: int) -> None:
-        """A song off a channel's music tab, and the rest of the tab after it.
-
-        Pressing one plays it as music, which is what the headphone does
-        everywhere else. These are songs; there is nothing else a press could
-        sensibly mean here.
-        """
-        if not self._audio or not self._channel_music:
-            return
-        items = self._track_items(self._channel_music)
-        index = max(0, min(index, len(items) - 1))
-        if not self._behind_the_rest(items[index:index + 1]):
-            self._audio.play_items(items, index)
-
     def _group_song(self, group_index: int, index: int) -> tuple[dict, dict] | None:
         """One song of one record, and the record it is on."""
         try:
@@ -6662,115 +6546,6 @@ class Bridge(QObject):
         index = max(0, min(index, len(items) - 1))
         if not self._behind_the_rest(items[index:index + 1]):
             self._audio.play_items(items, index, shuffle_rest=bool(group.get("shuffled")))
-
-    @Slot(int, int, bool)
-    def queueChannelGroupSong(self, group_index: int, index: int,
-                              play_next: bool = False) -> None:
-        found = self._group_song(group_index, index)
-        if found is None:
-            return
-        items = self._track_items([found[1]])
-        self._queue_track(items[0] if items else None, play_next)
-
-    @Slot(int, int)
-    def watchChannelGroupSong(self, group_index: int, index: int) -> None:
-        found = self._group_song(group_index, index)
-        if found is None:
-            return
-        items = self._track_items([found[1]])
-        if items:
-            self._watch_song(str(items[0].get("key") or ""), str(items[0].get("title") or ""),
-                             bool(items[0].get("live")), song=items[0])
-
-    @Slot(int, int)
-    def favoriteChannelGroupSong(self, group_index: int, index: int) -> None:
-        found = self._group_song(group_index, index)
-        if found is None:
-            return
-        song = found[1]
-        self._mark_favorite(str(song.get("key") or ""), str(song.get("title") or ""),
-                            song.get("artist"), song.get("thumbnail"))
-
-    @Slot(int, int, result=bool)
-    def channelGroupSongIsFavorite(self, group_index: int, index: int) -> bool:
-        found = self._group_song(group_index, index)
-        return False if found is None else self.isFavorite(str(found[1].get("key") or ""))
-
-    @Slot(int, bool)
-    def queueChannelMusic(self, index: int, play_next: bool = False) -> None:
-        try:
-            row = self._channel_music[index]
-        except (IndexError, TypeError):
-            return
-        found = self._track_items([row])
-        self._queue_track(found[0] if found else None, play_next)
-
-    @Slot(int)
-    def favoriteChannelMusic(self, index: int) -> None:
-        try:
-            row = self._channel_music[index]
-        except (IndexError, TypeError):
-            return
-        self._mark_favorite(str(row.get("key") or ""), str(row.get("title") or ""),
-                            row.get("artist"), row.get("thumbnail"))
-
-    @Slot(int, result=bool)
-    def channelMusicIsFavorite(self, index: int) -> bool:
-        try:
-            row = self._channel_music[index]
-        except (IndexError, TypeError):
-            return False
-        return self.isFavorite(str(row.get("key") or ""))
-
-    @Slot(int)
-    def favoriteResult(self, index: int) -> None:
-        """From a row in an opened list, a playlist or a station alike.
-
-        The same act as the tile and the card, reached from the third place a
-        song is drawn.
-        """
-        try:
-            row = self._results[index]
-        except (IndexError, TypeError):
-            return
-        self._mark_favorite(str(row.get("key") or ""), str(row.get("title") or ""),
-                            row.get("artist"), row.get("thumbnail"))
-
-    @Slot(int, result=bool)
-    def resultIsFavorite(self, index: int) -> bool:
-        try:
-            row = self._results[index]
-        except (IndexError, TypeError):
-            return False
-        return self.isFavorite(str(row.get("key") or ""))
-
-    @Slot(int, int)
-    def favoriteShelfItem(self, shelf_index: int, item_index: int) -> None:
-        """From a tile in the music page.
-
-        The index comes from the arranged list that is drawn, never the raw
-        one, for the same reason pressing a tile does.
-        """
-        try:
-            item = self._get_shelves()[shelf_index]["items"][item_index]
-        except (IndexError, KeyError, TypeError):
-            return
-        video = item.get("videoId")
-        if not video:
-            self._set_notice("Only a song can be kept, not a whole list",
-                             clear_after_s=4)
-            return
-        self._mark_favorite(f"yt:{video}", item.get("title", ""),
-                            item.get("subtitle"), item.get("thumbnail"))
-
-    @Slot(int, int, result=bool)
-    def shelfItemIsFavorite(self, shelf_index: int, item_index: int) -> bool:
-        try:
-            item = self._get_shelves()[shelf_index]["items"][item_index]
-        except (IndexError, KeyError, TypeError):
-            return False
-        video = item.get("videoId")
-        return bool(video) and self._db.is_music_favorite(video)
 
     # ---- music boxes ------------------------------------------------------
     #
@@ -6850,8 +6625,8 @@ class Bridge(QObject):
 
     def _song_from(self, where: str, first: int, second: int = -1) -> dict | None:
         """One song as a box keeps it, from wherever it was pressed: a tile on
-        a shelf, a row in an opened list, the artist page, a record on it, or
-        the song playing."""
+        a shelf, a row in an opened list, a record on an artist's page, or the
+        song playing."""
         try:
             if where == "shelf":
                 item = self._get_shelves()[first]["items"][second]
@@ -6862,8 +6637,6 @@ class Bridge(QObject):
                        "thumbnail": item.get("thumbnail")}
             elif where == "result":
                 row = self._results[first]
-            elif where == "channel":
-                row = self._channel_music[first]
             elif where == "group":
                 found = self._group_song(first, second)
                 row = found[1] if found else None
@@ -6924,11 +6697,19 @@ class Bridge(QObject):
         return {"key": song["key"], "title": song["title"], "artist": song["artist"] or "",
                 "thumbnail": qml_source(song["thumbnail_url"]), "live": False,
                 "artistId": song["artist_id"] or "",
+                "duration": fmt.duration_text(song["duration_s"]) or "",
                 "url": ids.watch_url("youtube", song["ext_id"])}
+
+    def _only_a_song(self, done: str) -> None:
+        self._set_notice(f"Only a song can {done}, not a whole list", clear_after_s=4)
 
     @Slot(str, int, int, bool)
     def queueSong(self, where: str, first: int, second: int, play_next: bool = False) -> None:
-        self._queue_track(self._song_track(where, first, second), play_next)
+        track = self._song_track(where, first, second)
+        if track is None:
+            self._only_a_song("be queued")
+            return
+        self._queue_track(track, play_next)
 
     @Slot(str, int, int)
     def watchSong(self, where: str, first: int, second: int) -> None:
@@ -6940,6 +6721,7 @@ class Bridge(QObject):
         does there."""
         song = self._song_from(where, first, second)
         if song is None:
+            self._only_a_song("be watched")
             return
         self._queue_on_start = None
         if where == "tab" and self._music_tab >= 0:
@@ -6955,11 +6737,6 @@ class Bridge(QObject):
                                         urls[:first], titles)
         picture = qml_source(song["thumbnail_url"]) if song["thumbnail_url"] else ""
         self._watch_song(song["key"], song["title"], song={**song, "thumbnail": picture})
-
-    @Slot(str, int, int, result=bool)
-    def songIsFavorite(self, where: str, first: int, second: int) -> bool:
-        song = self._song_from(where, first, second)
-        return song is not None and self._db.is_music_favorite(song["ext_id"])
 
     @Slot(str, result=int)
     def createMusicBox(self, name: str) -> int:
@@ -7042,7 +6819,7 @@ class Bridge(QObject):
 
     def _put_song_in_box(self, song: dict | None, box_id: int) -> None:
         if song is None:
-            self._set_notice("Only a song can go in a box, not a whole list", clear_after_s=4)
+            self._only_a_song("go in a box")
             return
         if box_id == FAVORITES_BOX:
             self._mark_favorite(song["key"], song["title"], song["artist"],

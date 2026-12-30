@@ -271,7 +271,7 @@ class TheBridgeWalk(unittest.TestCase):
         self.assertEqual([e.view for e in bridge._nav.entries], [ALL, GROUP, MUSIC])
         self.assertEqual(view_of(bridge), ALL)
         self.assertFalse(Bridge._get_can_go_back(bridge))
-        self.assertTrue(Bridge._get_can_go_forward(bridge))
+        self.assertTrue(bridge._nav.can_go_forward())
 
     def test_a_new_view_after_going_back_drops_the_forward_branch(self):
         from weave.ui.bridge import Bridge
@@ -281,7 +281,7 @@ class TheBridgeWalk(unittest.TestCase):
         Bridge._set_view(bridge, "channel", -1, "yt:UC1")
         Bridge.goBack(bridge)
         Bridge._set_view(bridge, "music", -1)
-        self.assertFalse(Bridge._get_can_go_forward(bridge))
+        self.assertFalse(bridge._nav.can_go_forward())
         Bridge.goForward(bridge)
         self.assertEqual(view_of(bridge), MUSIC)
         Bridge.goBack(bridge)

@@ -293,6 +293,7 @@ class TheBridgeQueuesOne(unittest.TestCase):
 
             def add_item(self, item, play_next=False):
                 self.taken.append((item["title"], play_next))
+                self.item = item
                 return True
 
         bridge = Bridge.__new__(Bridge)
@@ -306,7 +307,7 @@ class TheBridgeQueuesOne(unittest.TestCase):
              "videoId": "", "playlistId": "PL1"}]}]
         bridge._results = [{"key": "yt:bbbbbbbbbbb", "videoId": "bbbbbbbbbbb",
                             "title": "A row", "artist": "An artist",
-                            "thumbnail": ""}]
+                            "thumbnail": "", "duration": "3:25"}]
         bridge._get_shelves = lambda: bridge._shelves
         bridge.notices = []
         bridge._set_notice = lambda *a, **k: bridge.notices.append(a[0])
@@ -317,8 +318,8 @@ class TheBridgeQueuesOne(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge()
-        Bridge.queueShelfItem(bridge, 0, 0, False)
-        Bridge.queueShelfItem(bridge, 0, 0, True)
+        Bridge.queueSong(bridge, "shelf", 0, 0, False)
+        Bridge.queueSong(bridge, "shelf", 0, 0, True)
         self.assertEqual(bridge._audio.taken,
                          [("A song", False), ("A song", True)])
         self.assertEqual(bridge.notices,
@@ -328,14 +329,16 @@ class TheBridgeQueuesOne(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge()
-        Bridge.queueResult(bridge, 0, True)
+        Bridge.queueSong(bridge, "result", 0, -1, True)
         self.assertEqual(bridge._audio.taken, [("A row", True)])
+        # Its length with it, which the queue shows beside the name.
+        self.assertEqual(bridge._audio.item["duration"], "3:25")
 
     def test_a_whole_list_is_not_one_song(self) -> None:
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge()
-        Bridge.queueShelfItem(bridge, 0, 1, False)
+        Bridge.queueSong(bridge, "shelf", 0, 1, False)
         self.assertEqual(bridge._audio.taken, [])
         self.assertIn("Only a song", bridge.notices[-1])
 
@@ -343,8 +346,8 @@ class TheBridgeQueuesOne(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge()
-        Bridge.queueShelfItem(bridge, 9, 9, False)
-        Bridge.queueResult(bridge, 9, False)
+        Bridge.queueSong(bridge, "shelf", 9, 9, False)
+        Bridge.queueSong(bridge, "result", 9, -1, False)
         self.assertEqual(bridge._audio.taken, [])
 
 

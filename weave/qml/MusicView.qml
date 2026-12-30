@@ -127,12 +127,7 @@ Item {
             height: visible ? implicitHeight : 0
             text: "Play it next"
             onTriggered: {
-                if (view.askedTab >= 0)
-                    App.queueSong("tab", view.askedTab, -1, true)
-                else if (view.askedResult >= 0)
-                    App.queueResult(view.askedResult, true)
-                else
-                    App.queueShelfItem(view.askedShelf, view.askedItem, true)
+                App.queueSong(songBoxMenu.where, songBoxMenu.first, songBoxMenu.second, true)
                 songMenu.dismiss()
             }
         }
@@ -143,12 +138,7 @@ Item {
             height: visible ? implicitHeight : 0
             text: "Add to the queue"
             onTriggered: {
-                if (view.askedTab >= 0)
-                    App.queueSong("tab", view.askedTab, -1, false)
-                else if (view.askedResult >= 0)
-                    App.queueResult(view.askedResult, false)
-                else
-                    App.queueShelfItem(view.askedShelf, view.askedItem, false)
+                App.queueSong(songBoxMenu.where, songBoxMenu.first, songBoxMenu.second, false)
                 songMenu.dismiss()
             }
         }
@@ -202,12 +192,7 @@ Item {
             objectName: "songWatchEntry"
             text: App.videosInWeave ? "Watch in Weave" : "Watch in mpv"
             onTriggered: {
-                if (view.askedTab >= 0)
-                    App.watchSong("tab", view.askedTab, -1)
-                else if (view.askedResult >= 0)
-                    App.watchResult(view.askedResult)
-                else
-                    App.watchShelfItem(view.askedShelf, view.askedItem)
+                App.watchSong(songBoxMenu.where, songBoxMenu.first, songBoxMenu.second)
                 songMenu.dismiss()
             }
         }

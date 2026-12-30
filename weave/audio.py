@@ -2073,9 +2073,6 @@ class AudioPlayer(QObject):
     def _get_audio_only(self) -> bool:
         return self._audio_only
 
-    def _get_video_wanted(self) -> bool:
-        return self._video_wanted
-
     def _get_video_note(self) -> str:
         return self._video_note
 
@@ -2088,7 +2085,6 @@ class AudioPlayer(QObject):
     # Views, likes and the date, from the resolve that found the address.
     trackFacts = Property("QVariantMap", _get_track_facts, notify=factsChanged)
     audioOnly = Property(bool, _get_audio_only, notify=stateChanged)
-    videoWanted = Property(bool, _get_video_wanted, notify=videoChanged)
     # Why there is no picture, when there is a reason worth saying.
     videoNote = Property(str, _get_video_note, notify=videoChanged)
     # A frame exists. Until it does the artwork stays up, so the pane is never

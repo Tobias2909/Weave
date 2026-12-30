@@ -70,7 +70,7 @@ class NoPictureWithoutSomewhereToPutIt(unittest.TestCase):
         # dead. So the wish is kept and acted on when there is somewhere to draw.
         one = engine()
         one.set_video(True)
-        self.assertTrue(one.wants_video)
+        self.assertTrue(one._want_video)
         self.assertFalse(one._can_render)
 
     def test_it_is_acted_on_once_there_is(self) -> None:
@@ -78,7 +78,7 @@ class NoPictureWithoutSomewhereToPutIt(unittest.TestCase):
         one.set_video(True)
         one.render_ready(True)
         self.assertTrue(one._can_render)
-        self.assertTrue(one.wants_video)
+        self.assertTrue(one._want_video)
 
     def test_letting_go_of_the_place_puts_the_picture_away(self) -> None:
         one = engine()
@@ -93,7 +93,7 @@ class NoPictureWithoutSomewhereToPutIt(unittest.TestCase):
         one = engine()
         one.set_video(True)
         one.set_video(False)
-        self.assertFalse(one.wants_video)
+        self.assertFalse(one._want_video)
 
 
 class AddressesWithCommas(unittest.TestCase):

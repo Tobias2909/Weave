@@ -956,10 +956,6 @@ class LibmpvEngine(QObject):
         render context, which has to be made against this exact handle."""
         return self._mpv
 
-    @property
-    def wants_video(self) -> bool:
-        return self._want_video
-
     def picture_state(self) -> dict:
         """What the player says about the picture right now, for the report
         written when one never came. Each answer is asked on its own, since

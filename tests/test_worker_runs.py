@@ -36,15 +36,7 @@ MISTAKES = ("AttributeError", "NameError", "TypeError", "KeyError", "ImportError
 
 
 def live_checking(bridge) -> bool:
-    """What the live bar reads, through the getter the property is built on.
-
-    Not the property itself. On a bridge built with __new__ an unbound
-    Property reads back as the Property object rather than the value, and that
-    object is always truthy, so asserting on it would pass either way.
-    """
-    from weave.ui.bridge import Bridge
-
-    return Bridge._get_live_checking(bridge)
+    return bridge._live_checking
 
 
 class _Stream:

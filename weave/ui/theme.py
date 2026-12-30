@@ -165,10 +165,6 @@ class Theme(QObject):
         self._draft = made
         self.changed.emit()
 
-    @property
-    def drafting(self) -> bool:
-        return self._draft is not None
-
     @Slot()
     def reload(self) -> None:
         """Re-read from disk and repaint. Cheap, so it runs on any change in

@@ -3969,10 +3969,6 @@ class Database:
             conn.execute("DELETE FROM hidden_videos")
             return conn.total_changes - before
 
-    def is_hidden(self, video_key: str) -> bool:
-        return self.conn.execute(
-            "SELECT 1 FROM hidden_videos WHERE video_key=?", (video_key,)).fetchone() is not None
-
     def hide_stream(self, channel_key: str, name: str = "") -> None:
         """Keep a channel's streams out of the live bar."""
         with self.conn as conn:

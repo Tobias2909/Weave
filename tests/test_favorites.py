@@ -230,7 +230,7 @@ class TheBridgeMarksThem(unittest.TestCase):
 
         bridge = self.bridge()
         bridge._get_shelves = lambda: bridge._shelves
-        Bridge.favoriteShelfItem(bridge, 0, 0)
+        Bridge.putSongInBox(bridge, "shelf", 0, 0, 0)
         self.assertTrue(bridge._db.is_music_favorite("aaaaaaaaaaa"))
         self.assertEqual(bridge.notices, ["Added to favorites"])
 
@@ -239,8 +239,8 @@ class TheBridgeMarksThem(unittest.TestCase):
 
         bridge = self.bridge()
         bridge._get_shelves = lambda: bridge._shelves
-        Bridge.favoriteShelfItem(bridge, 0, 0)
-        Bridge.favoriteShelfItem(bridge, 0, 0)
+        Bridge.putSongInBox(bridge, "shelf", 0, 0, 0)
+        Bridge.putSongInBox(bridge, "shelf", 0, 0, 0)
         self.assertFalse(bridge._db.is_music_favorite("aaaaaaaaaaa"))
         self.assertEqual(bridge.notices[-1], "Removed from favorites")
 
@@ -249,7 +249,7 @@ class TheBridgeMarksThem(unittest.TestCase):
 
         bridge = self.bridge()
         bridge._get_shelves = lambda: bridge._shelves
-        Bridge.favoriteShelfItem(bridge, 0, 1)
+        Bridge.putSongInBox(bridge, "shelf", 0, 1, 0)
         self.assertEqual(bridge._db.music_favorite_count(), 0)
         self.assertIn("Only a song", bridge.notices[-1])
 
@@ -258,7 +258,7 @@ class TheBridgeMarksThem(unittest.TestCase):
 
         bridge = self.bridge()
         bridge._get_shelves = lambda: bridge._shelves
-        Bridge.favoriteShelfItem(bridge, 9, 9)
+        Bridge.putSongInBox(bridge, "shelf", 9, 9, 0)
         self.assertEqual(bridge._db.music_favorite_count(), 0)
 
     def test_a_card_keeps_what_the_row_says(self) -> None:
@@ -360,7 +360,7 @@ class FromAnOpenedList(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge(self.rows())
-        Bridge.favoriteResult(bridge, 0)
+        Bridge.putSongInBox(bridge, "result", 0, -1, 0)
         kept = bridge._db.music_favorites()[0]
         self.assertEqual(kept["title"], "A song")
         self.assertEqual(kept["channel_title"], "An artist")
@@ -371,24 +371,24 @@ class FromAnOpenedList(unittest.TestCase):
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge(self.rows())
-        self.assertFalse(Bridge.resultIsFavorite(bridge, 0))
-        Bridge.favoriteResult(bridge, 0)
-        self.assertTrue(Bridge.resultIsFavorite(bridge, 0))
+        self.assertEqual(Bridge.songBoxes(bridge, "result", 0, -1), [])
+        Bridge.putSongInBox(bridge, "result", 0, -1, 0)
+        self.assertEqual(Bridge.songBoxes(bridge, "result", 0, -1), [0])
 
     def test_pressing_it_again_gives_the_song_back(self) -> None:
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge(self.rows())
-        Bridge.favoriteResult(bridge, 0)
-        Bridge.favoriteResult(bridge, 0)
+        Bridge.putSongInBox(bridge, "result", 0, -1, 0)
+        Bridge.putSongInBox(bridge, "result", 0, -1, 0)
         self.assertEqual(bridge._db.music_favorite_count(), 0)
 
     def test_a_row_that_is_not_there_is_no_error(self) -> None:
         from weave.ui.bridge import Bridge
 
         bridge = self.bridge(self.rows())
-        Bridge.favoriteResult(bridge, 99)
-        self.assertFalse(Bridge.resultIsFavorite(bridge, 99))
+        Bridge.putSongInBox(bridge, "result", 99, -1, 0)
+        self.assertEqual(Bridge.songBoxes(bridge, "result", 99, -1), [])
         self.assertEqual(bridge._db.music_favorite_count(), 0)
 
 
@@ -441,7 +441,6 @@ class TheHeartFollowsTheSong(unittest.TestCase):
                 # and the report that says it has changed. Opening the page
                 # during a song is a moment to keep its picture, so the
                 # window listens to this too.
-                self.videoWanted = False
                 self.videoChanged = Wire()
                 self.trackFacts = {}
 

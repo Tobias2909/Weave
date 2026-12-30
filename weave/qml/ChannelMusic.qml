@@ -191,7 +191,7 @@ Flickable {
             height: visible ? implicitHeight : 0
             text: "Play it next"
             onTriggered: {
-                App.queueChannelGroupSong(root.askedGroup, root.asked, true)
+                App.queueSong("group", root.askedGroup, root.asked, true)
                 songMenu.dismiss()
             }
         }
@@ -202,7 +202,7 @@ Flickable {
             height: visible ? implicitHeight : 0
             text: "Add to the queue"
             onTriggered: {
-                App.queueChannelGroupSong(root.askedGroup, root.asked, false)
+                App.queueSong("group", root.askedGroup, root.asked, false)
                 songMenu.dismiss()
             }
         }
@@ -238,7 +238,7 @@ Flickable {
             objectName: "channelMusicWatch"
             text: App.videosInWeave ? "Watch in Weave" : "Watch in mpv"
             onTriggered: {
-                App.watchChannelGroupSong(root.askedGroup, root.asked)
+                App.watchSong("group", root.askedGroup, root.asked)
                 songMenu.dismiss()
             }
         }

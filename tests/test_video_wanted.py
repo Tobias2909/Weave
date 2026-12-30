@@ -75,7 +75,7 @@ class WhenNobodyIsLooking(unittest.TestCase):
         one = player()
         one.play_items([song()])
         one._lookups.cancel(PICTURE)
-        self.assertFalse(one.videoWanted)
+        self.assertFalse(one._video_wanted)
         self.assertEqual(one._lookups.on(PICTURE), [], "a picture was fetched for nobody")
 
     def test_closing_the_page_takes_the_picture_off(self) -> None:
@@ -86,7 +86,7 @@ class WhenNobodyIsLooking(unittest.TestCase):
         one.setVideoWanted(True)
         one._engine.calls.clear()
         one.setVideoWanted(False)
-        self.assertFalse(one.videoWanted)
+        self.assertFalse(one._video_wanted)
         self.assertEqual(one._engine.calls, [("drop_video",)])
 
     def test_opening_it_again_puts_back_the_one_already_found(self) -> None:
@@ -121,7 +121,7 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         self.showing(one)
         one._engine.calls.clear()
         one.setWindowShown(False)
-        self.assertFalse(one.videoWanted)
+        self.assertFalse(one._video_wanted)
         self.assertEqual(one._engine.calls, [])
 
     def test_back_to_the_same_song_it_carries_on(self) -> None:
@@ -132,7 +132,7 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one._lookups.cancel(PICTURE)
         one._engine.calls.clear()
         one.setWindowShown(True)
-        self.assertTrue(one.videoWanted)
+        self.assertTrue(one._video_wanted)
         self.assertEqual(one._engine.calls, [])
         self.assertEqual(one.videoStage, STAGE_SHOWING)
         self.assertEqual(one._lookups.on(PICTURE), [], "a known picture was looked for again")
@@ -143,7 +143,7 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one._engine.calls.clear()
         one.setWindowShown(False)
         one.setWindowShown(True)
-        self.assertFalse(one.videoWanted)
+        self.assertFalse(one._video_wanted)
         self.assertEqual(one._engine.calls, [])
 
     def test_the_page_opened_in_a_hidden_window_waits_for_it(self) -> None:
@@ -152,10 +152,10 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one.setWindowShown(False)
         one._lookups.cancel(PICTURE)
         one.setVideoWanted(True)
-        self.assertFalse(one.videoWanted)
+        self.assertFalse(one._video_wanted)
         self.assertEqual(one._lookups.on(PICTURE), [], "a picture was fetched for nobody")
         one.setWindowShown(True)
-        self.assertTrue(one.videoWanted)
+        self.assertTrue(one._video_wanted)
         self.assertTrue(one._lookups.on(PICTURE))
 
     def test_the_page_closed_meanwhile_takes_it_off_once_back(self) -> None:
@@ -167,7 +167,7 @@ class WhileTheWindowIsNotDrawn(unittest.TestCase):
         one.setVideoWanted(False)
         self.assertEqual(one._engine.calls, [], "the song was changed while hidden")
         one.setWindowShown(True)
-        self.assertFalse(one.videoWanted)
+        self.assertFalse(one._video_wanted)
         self.assertEqual(one._engine.calls, [("drop_video",)])
 
     def test_a_song_starting_while_hidden_gets_no_picture_until_back(self) -> None:

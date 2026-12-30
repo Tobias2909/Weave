@@ -67,12 +67,6 @@ _PREFIX = {VIDEOS: "UULF", SHORTS: "UUSH", LIVE: "UULV", MEMBERS: "UUMO"}
 _IS_SHORT = {VIDEOS: False, SHORTS: True, LIVE: False, MEMBERS: False, CHANNEL: None}
 
 # The tabs whose rows are behind the membership.
-_MEMBERS_ONLY = frozenset({MEMBERS})
-
-
-def is_members_kind(kind: str) -> bool:
-    """Whether a feed of this kind carries only what a member can open."""
-    return kind in _MEMBERS_ONLY
 
 
 # The tabs that never carry a members video, measured: one is absent from the
@@ -86,7 +80,7 @@ _PUBLIC_ONLY = frozenset({VIDEOS, LIVE})
 def members_mark(kind: str) -> bool | None:
     """What a feed of this kind says about the membership: behind it, open to
     everybody, or nothing at all."""
-    if kind in _MEMBERS_ONLY:
+    if kind == MEMBERS:
         return True
     if kind in _PUBLIC_ONLY:
         return False
