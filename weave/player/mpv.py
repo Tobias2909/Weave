@@ -47,6 +47,7 @@ _OBS_TIME_POS = 3
 _OBS_SEEKABLE = 4
 _OBS_PLAYLIST = 5
 _OBS_LOOP = 6
+_OBS_EOF = 7
 
 
 class PlayerNotFound(RuntimeError):
@@ -188,11 +189,12 @@ class _IpcWatcher(QThread):
         self._title = ""
         self._duration: float | None = None
         self._seekable: bool | None = None
-        # Set before a handoff and consumed by the file that follows, so it
+        # Set before a handoff and used up by the file it was said about, so it
         # applies to what Weave started and not to whatever mpv moves on to by
-        # itself. Clearing it on a path change instead would clear it before
-        # the file it was meant for had even loaded.
+        # itself in the meantime. None is a hand-over nothing is known of but
+        # that it comes next.
         self._pending_live = False
+        self._pending_key: str | None = None
         self._live_current = False
         self._max_pos = 0.0
         # Where the file is now, and None once that has been handed on, since
@@ -209,10 +211,11 @@ class _IpcWatcher(QThread):
         self._first_pos: float | None = None
         self._had_session = False
 
-    def set_live_hint(self, live: bool) -> None:
+    def set_live_hint(self, live: bool, key: str | None = None) -> None:
         """Told by Weave when it hands over something it knows is live."""
         with self._hint_lock:
             self._pending_live = live
+            self._pending_key = key
 
     def set_twitch_hint(self, login: str | None) -> None:
         """A resolved Twitch playlist names the channel nowhere, so the login
@@ -275,6 +278,8 @@ class _IpcWatcher(QThread):
         self._say_left()
         self._had_session = False
         self._key = None
+        # The next player is another one, and what it is handed is named again.
+        self.set_twitch_hint(None)
         self.playlistChanged.emit([])
         self.stopped.emit()
 
@@ -295,6 +300,7 @@ class _IpcWatcher(QThread):
             self._send(sock, {"command": ["observe_property", _OBS_SEEKABLE, "seekable"]})
             self._send(sock, {"command": ["observe_property", _OBS_PLAYLIST, "playlist"]})
             self._send(sock, {"command": ["observe_property", _OBS_LOOP, "loop-playlist"]})
+            self._send(sock, {"command": ["observe_property", _OBS_EOF, "eof-reached"]})
             self._read_forever(sock)
         finally:
             self.connectionChanged.emit(False)
@@ -357,6 +363,12 @@ class _IpcWatcher(QThread):
             self._announce_gone()
         elif event == "idle":
             self._flush(reached_end=False)
+        elif event == "client-message":
+            # The wrapper names the channel to mpv's own scripts just before
+            # it hands a Twitch stream over, whoever pressed it.
+            words = message.get("args") or []
+            if len(words) == 2 and words[0] == "twitch-channel":
+                self.set_twitch_hint(words[1] or None)
 
     def _on_property(self, name: str | None, data) -> None:
         if name == "path":
@@ -378,6 +390,12 @@ class _IpcWatcher(QThread):
                 self._duration_grew = True
         elif name == "seekable":
             self._seekable = data if isinstance(data, bool) else None
+        elif name == "eof-reached":
+            # An mpv set to stay open holds the last picture of the last entry
+            # rather than ending it, so nothing else says it was played out. A
+            # recording was counted long before. A stream is decided by this.
+            if data is True:
+                self._flush(reached_end=True)
         elif name == "time-pos":
             if not isinstance(data, (int, float)):
                 return
@@ -428,10 +446,14 @@ class _IpcWatcher(QThread):
             # make room for: it goes on until the stream itself is there.
             self._moving_said = True
         with self._hint_lock:
-            hint = self._twitch_hint
-            self._live_current = self._pending_live
-            self._pending_live = False
-        self._key = ids.key_for_media_path(path, twitch_hint=hint)
+            self._key = ids.key_for_media_path(path, twitch_hint=self._twitch_hint)
+            meant = self._pending_key in (None, self._key)
+            self._live_current = self._pending_live and meant
+            if meant:
+                self._pending_live = False
+        # Opened afresh, so it can be watched again. What was reported of it
+        # was about the last time, and it may have been put back since.
+        self._reported.discard(self._key)
         trace.mark("mpv_path", key=self._key or "-")
         if self._key:
             self.nowPlaying.emit(self._key, self._title or "")
@@ -447,9 +469,7 @@ class _IpcWatcher(QThread):
         """Any one guard is enough. Weave knows what it started, mpv knows that
         a stream with no rewind cannot be seeked, and a duration that grows
         while the file plays belongs to something still being broadcast."""
-        with self._hint_lock:
-            hinted = self._live_current or self._pending_live
-        return hinted or self._seekable is False or self._duration_grew
+        return self._live_current or self._seekable is False or self._duration_grew
 
     def _too_soon(self) -> bool:
         """Whether this file has played long enough to be judged.
@@ -661,16 +681,8 @@ class Player(QObject):
         takes without complaint. One short connection that says one thing and
         goes, so nothing about the watcher's own reading has to change.
         """
-        path = resolve_socket(self._cfg)
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(0.5)
-                sock.connect(str(path))
-                sock.sendall(json.dumps(
-                    {"command": ["seek", max(0.0, float(seconds)), "absolute"]}).encode() + b"\n")
-            return True
-        except OSError:
-            return False
+        return self._tell(lambda sock: self._say(sock, "seek", max(0.0, float(seconds)),
+                                                 "absolute"))
 
     def queue_after(self, urls: list[str], before: list[str] | tuple = (),
                     titles: dict[str, str] | None = None) -> bool:
@@ -689,32 +701,23 @@ class Player(QObject):
         """
         if not urls and not before:
             return False
-        path = resolve_socket(self._cfg)
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(1.0)
-                sock.connect(str(path))
-                looping = _ask(sock, "loop-playlist")
-                if looping not in (False, "no", 0):
-                    return False
-                # Put on the end and moved to the front, rather than inserted
-                # where they go, since inserting at a place is newer than the
-                # mpv many a distribution ships.
-                count = _ask(sock, "playlist-count") if before else 0
-                if before and not isinstance(count, int):
-                    return False
-                if before:
-                    self._say(sock, "loadlist", _named_list(before, titles), "append")
-                    for place in range(len(before)):
-                        self._say(sock, "playlist-move", count + place, place)
-                if urls:
-                    self._say(sock, "loadlist", _named_list(urls, titles), "append")
-                # Answered only after everything sent before it has been taken.
-                # Closing straight away lost the last of them, measured.
-                _ask(sock, "playlist-count")
+        def steps(sock):
+            if _ask(sock, "loop-playlist") not in (False, "no", 0):
+                return False
+            # Put on the end and moved to the front, rather than inserted
+            # where they go, since inserting at a place is newer than the
+            # mpv many a distribution ships.
+            count = _ask(sock, "playlist-count") if before else 0
+            if before and not isinstance(count, int):
+                return False
+            if before:
+                self._say(sock, "loadlist", _named_list(before, titles), "append")
+                for place in range(len(before)):
+                    self._say(sock, "playlist-move", count + place, place)
+            if urls:
+                self._say(sock, "loadlist", _named_list(urls, titles), "append")
             return True
-        except OSError:
-            return False
+        return self._tell(steps)
 
     # ---- the playlist, for the companion page -----------------------------
     #
@@ -763,6 +766,9 @@ class Player(QObject):
                     self._say(sock, "playlist-move", count, playing + 1)
                 if play:
                     self._say(sock, "playlist-play-index", playing + 1)
+                    # Paused is kept from one entry to the next, and a press
+                    # that says play means it.
+                    self._say(sock, "set_property", "pause", False)
             return True
         return self._tell(steps)
 
@@ -823,7 +829,7 @@ class Player(QObject):
             self.failed.emit(f"not something to play: {url}")
             return False
         self._watcher.set_twitch_hint(twitch_login)
-        self._watcher.set_live_hint(live)
+        self._watcher.set_live_hint(live, ids.key_for_media_path(url, twitch_hint=twitch_login))
         self._sweep_children()
         try:
             self._children.append(subprocess.Popen(

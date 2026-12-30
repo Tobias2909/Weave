@@ -29,8 +29,9 @@ from __future__ import annotations
 import random
 import time
 import traceback
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -46,6 +47,7 @@ from .imagecache import qml_source, square_source
 from .net import Cancelled as FetchCancelled
 from .net import Fetcher, HttpError
 from .process import Cancelled as ProcessCancelled
+from .process import Timeout as ProcessTimeout
 from .process import run as run_process
 from .sources import channel as channel_source
 from .sources import comments as comment_source
@@ -62,14 +64,53 @@ from .sources.ytdlp import prepare
 from .worker import Worker
 
 
-def _spend(db: Database, cfg: Config, endpoint: str, count: int = 1, refused: int = 0) -> None:
-    """Count what a one shot worker asked for.
+class Asker(Worker):
+    """A worker with the database, the settings and a throttle at hand.
 
-    These paths cannot burst, since each is one deliberate click, so they are
-    counted but never refused. Counting them anyway is what makes the report
-    the whole truth rather than only the polling half of it.
+    What it asks for on somebody's behalf cannot burst, since each is one
+    deliberate press, so it is counted and never refused. Counting it anyway is
+    what makes the report the whole truth rather than only the polling half.
     """
-    Budget(db, cfg.budget_limits, cfg.budget_window_s).spend(endpoint, count, refused)
+
+    def __init__(self, db: Database, cfg: Config, parent: QObject | None = None,
+                 slots: int = 1) -> None:
+        super().__init__(parent)
+        self._db = db
+        self._cfg = cfg
+        self._throttle = self._throttle_for(cfg, slots)
+
+    def _budget(self) -> Budget:
+        return Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+
+    @contextmanager
+    def _asked(self, endpoint: str, *answers: type[Exception]) -> Iterator[None]:
+        """One question to this endpoint, counted, and counted as refused when
+        nothing came of it. Being told to stop is not a refusal, and neither
+        are the exceptions named here, which are answers."""
+        budget = self._budget()
+        budget.spend(endpoint)
+        try:
+            yield
+        except (FetchCancelled, ProcessCancelled, *answers):
+            raise
+        except Exception:
+            budget.spend(endpoint, count=0, refused=1)
+            raise
+
+
+def _song(track, picture: str = "") -> dict:
+    """One song of the music service as the window wants it.
+
+    The picture falls back to the one handed in, because a track read off an
+    album often carries none of its own and a square of nothing beside a title
+    reads as a song that failed to load.
+    """
+    return {
+        "key": track.key, "videoId": track.video_id, "title": track.title,
+        "artist": track.artist, "album": track.album, "duration": track.duration,
+        "thumbnail": qml_source(track.thumbnail_url or picture),
+        "artistId": track.artist_id,
+    }
 
 
 # How many channels whose streams tab has never been asked get asked in one
@@ -194,25 +235,22 @@ def _wants_variant_retest(row, now: int, unsorted: Collection[str] = ()) -> bool
     return not checked or checked <= now - VARIANT_RECHECK_S
 
 
-class FeedPoller(Worker):
+class FeedPoller(Asker):
     finished_poll = Signal(int, int, int)   # channels polled, rows touched, failures
     progress = Signal(str, int, int)        # phase, done, total
     failure = Signal(str, str)              # source label, error text
 
     def __init__(self, db: Database, cfg: Config, force_all: bool = False,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent, slots=cfg.max_concurrency)
         self._force_all = force_all
-        self._throttle = self._throttle_for(cfg, cfg.max_concurrency)
         # What the sweep learned about videos that were not stored yet. Applied
         # again once the feeds have run, see _phase_details_again.
         self._late_details: list[tuple[str, int | None, str | None, int | None]] = []
 
     def work(self) -> None:
         fetcher = Fetcher(self._throttle, cancel=self._cancel)
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         polled = touched = failures = 0
         try:
             # The sweep first, because what it finds decides which feeds are
@@ -812,7 +850,7 @@ class FeedPoller(Worker):
         return len(polled), touched, failures
 
 
-class ChannelAdder(Worker):
+class ChannelAdder(Asker):
     """Resolves a channel reference off the interface thread.
 
     Resolving costs about half a second, short enough not to need a progress
@@ -822,44 +860,36 @@ class ChannelAdder(Worker):
     added = Signal(str, str, str, str)   # key, platform, ext_id, title
     failed = Signal(str)
 
-    def __init__(self, ref, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, db: Database, cfg: Config, ref, parent: QObject | None = None) -> None:
+        super().__init__(db, cfg, parent)
         self._ref = ref
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
         from .sources.resolve import ResolveError, resolve
 
         try:
-            result = resolve(self._ref, throttle=self._throttle, cancel=self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                result = resolve(self._ref, throttle=self._throttle, cancel=self._cancel)
         except ResolveError as exc:
             self.failed.emit(str(exc))
             return
         self.added.emit(result.key, result.platform, result.ext_id, result.title or "")
 
 
-class SubsImporter(Worker):
+class SubsImporter(Asker):
     """Imports the subscription list, names and avatars included."""
 
     imported = Signal(int, int)          # total found, newly added
     failed = Signal(str)
 
     def __init__(self, db: Database, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
-        self._throttle = self._throttle_for(cfg)
+        super().__init__(db, cfg, parent)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            channels = subs.fetch(self._cfg, self._throttle, cancel=self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                channels = subs.fetch(self._cfg, self._throttle, cancel=self._cancel)
         except subs.ImportError_ as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(str(exc))
             return
         added = 0
@@ -870,7 +900,7 @@ class SubsImporter(Worker):
         self.imported.emit(len(channels), added)
 
 
-class HistoryImporter(Worker):
+class HistoryImporter(Asker):
     """Reads the history YouTube keeps, which is the whole of it.
 
     mpv already tells YouTube when it plays something, so YouTube's copy is
@@ -885,23 +915,17 @@ class HistoryImporter(Worker):
     def __init__(self, db: Database, cfg: Config, limit: int = 200,
                  start: int = 1, append: bool = False,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._limit = limit
         self._start = start
         self._append = append
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            found = history_source.fetch(self._cfg, self._limit, self._throttle,
-                                         cancel=self._cancel, start=self._start)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                found = history_source.fetch(self._cfg, self._limit, self._throttle,
+                                             cancel=self._cancel, start=self._start)
         except history_source.HistoryError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(str(exc))
             return
         rows = [flatlist.as_row(item) for item in found]
@@ -912,7 +936,7 @@ class HistoryImporter(Worker):
         self.imported.emit(added, marked)
 
 
-class RecommendationsFetcher(Worker):
+class RecommendationsFetcher(Asker):
     """What YouTube suggests, fetched on demand.
 
     Kept out of the feed and out of the videos table, so a suggestion never
@@ -925,23 +949,17 @@ class RecommendationsFetcher(Worker):
     def __init__(self, db: Database, cfg: Config, limit: int = 48,
                  start: int = 1, append: bool = False,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._limit = limit
         self._start = start
         self._append = append
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            found = recommended_source.fetch(self._cfg, self._limit, self._throttle,
-                                             cancel=self._cancel, start=self._start)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                found = recommended_source.fetch(self._cfg, self._limit, self._throttle,
+                                                 cancel=self._cancel, start=self._start)
         except recommended_source.RecommendedError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(str(exc))
             return
         rows = [flatlist.as_row(item) for item in found]
@@ -950,7 +968,7 @@ class RecommendationsFetcher(Worker):
         self.ready.emit(count)
 
 
-class PlaylistsFetcher(Worker):
+class PlaylistsFetcher(Asker):
     """The list of your playlists, without their contents.
 
     Two calls rather than one, because the list is cheap and the contents are
@@ -961,20 +979,14 @@ class PlaylistsFetcher(Worker):
     failed = Signal(str)
 
     def __init__(self, db: Database, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
-        self._throttle = self._throttle_for(cfg)
+        super().__init__(db, cfg, parent)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            found = playlist_source.fetch_list(self._cfg, throttle=self._throttle,
-                                               cancel=self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                found = playlist_source.fetch_list(self._cfg, throttle=self._throttle,
+                                                   cancel=self._cancel)
         except playlist_source.PlaylistError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(str(exc))
             return
         count = self._db.replace_playlists(
@@ -982,7 +994,7 @@ class PlaylistsFetcher(Worker):
         self.ready.emit(count)
 
 
-class PlaylistItemsFetcher(Worker):
+class PlaylistItemsFetcher(Asker):
     """One playlist's videos, read when it is first opened."""
 
     ready = Signal(str, int)
@@ -990,22 +1002,16 @@ class PlaylistItemsFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, playlist_id: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._playlist_id = playlist_id
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            items, skipped = playlist_source.fetch_items(self._cfg, self._playlist_id,
-                                                         throttle=self._throttle,
-                                                         cancel=self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                items, skipped = playlist_source.fetch_items(self._cfg, self._playlist_id,
+                                                             throttle=self._throttle,
+                                                             cancel=self._cancel)
         except playlist_source.PlaylistError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(self._playlist_id, str(exc))
             return
         count = self._db.replace_playlist_items(
@@ -1013,7 +1019,7 @@ class PlaylistItemsFetcher(Worker):
         self.ready.emit(self._playlist_id, count)
 
 
-class SearchFetcher(Worker):
+class SearchFetcher(Asker):
     """Searching YouTube itself, one page at a time.
 
     Weave's own search is a query over the stored database and costs nothing.
@@ -1027,32 +1033,26 @@ class SearchFetcher(Worker):
     def __init__(self, db: Database, cfg: Config, query: str, start: int = 1,
                  count: int = 24, parent: QObject | None = None,
                  filters: search_source.Filters | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._query = query
         self._start = start
         self._count = count
         self._filters = filters
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            found = search_source.fetch(self._cfg, self._query, self._start, self._count,
-                                        self._throttle, cancel=self._cancel,
-                                        filters=self._filters)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                found = search_source.fetch(self._cfg, self._query, self._start, self._count,
+                                            self._throttle, cancel=self._cancel,
+                                            filters=self._filters)
         except search_source.SearchError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(str(exc))
             return
         self.results.emit(self._query, self._start,
                           [flatlist.as_row(item) | {"views": item.views} for item in found])
 
 
-class Checkup(Worker):
+class Checkup(Asker):
     """The doctor's checks, off the interface thread.
 
     Two of them make a request, and all of them touch the disk, so this does
@@ -1063,9 +1063,7 @@ class Checkup(Worker):
 
     def __init__(self, db: Database, cfg: Config, network: bool = True,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._network = network
 
     def work(self) -> None:
@@ -1077,7 +1075,7 @@ class Checkup(Worker):
                          for check in report.checks])
 
 
-class ReportWriter(Worker):
+class ReportWriter(Asker):
     """The file that goes to somebody else, off the interface thread, since it
     runs every one of the doctor's checks."""
 
@@ -1086,9 +1084,7 @@ class ReportWriter(Worker):
 
     def __init__(self, db: Database, cfg: Config, problems: list[str],
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._problems = problems
 
     def work(self) -> None:
@@ -1173,7 +1169,7 @@ class ImageCacheJob(Worker):
         self.done.emit(self._what, imagecache.size_bytes(self._directory), dropped)
 
 
-class ChannelDetailsFetcher(Worker):
+class ChannelDetailsFetcher(Asker):
     """Fills in a channel's banner and subscriber count the first time its page
     is opened."""
 
@@ -1182,21 +1178,15 @@ class ChannelDetailsFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, channel_key: str, ext_id: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._key = channel_key
         self._ext_id = ext_id
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            details = channel_source.fetch(self._ext_id, self._throttle, self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                details = channel_source.fetch(self._ext_id, self._throttle, self._cancel)
         except channel_source.DetailsError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(self._key, str(exc))
             return
         self._db.set_channel_details(self._key, details.title, details.avatar_url,
@@ -1204,7 +1194,7 @@ class ChannelDetailsFetcher(Worker):
         self.fetched.emit(self._key)
 
 
-class ChannelFeedFetcher(Worker):
+class ChannelFeedFetcher(Asker):
     """One channel's own feed, asked for because its page was opened.
 
     The feed poller asks after the channels somebody follows, in an order and
@@ -1221,16 +1211,13 @@ class ChannelFeedFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, channel_key: str, ext_id: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._key = channel_key
         self._ext_id = ext_id
-        self._throttle = self._throttle_for(cfg, 1)
 
     def work(self) -> None:
         fetcher = Fetcher(self._throttle, cancel=self._cancel)
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         if budget.allowance(FEEDS, 1).empty:
             fetcher.close()
             self.failed.emit(self._key, "asked as much as it should for now")
@@ -1304,7 +1291,7 @@ class ChannelFeedFetcher(Worker):
         return self._db.upsert_videos(streams.videos)
 
 
-class ChannelMembersFetcher(Worker):
+class ChannelMembersFetcher(Asker):
     """One channel's members tab, asked for because somebody pressed for it.
 
     What is behind a channel's membership is in no other feed at all, so a
@@ -1325,16 +1312,13 @@ class ChannelMembersFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, channel_key: str, ext_id: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._key = channel_key
         self._ext_id = ext_id
-        self._throttle = self._throttle_for(cfg, 1)
 
     def work(self) -> None:
         fetcher = Fetcher(self._throttle, cancel=self._cancel)
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         if budget.allowance(FEEDS, 1).empty:
             fetcher.close()
             self.failed.emit(self._key, "asked as much as it should for now")
@@ -1397,7 +1381,7 @@ class ChannelMembersFetcher(Worker):
         self._db.set_member_of(self._key, not state.members_only or state.playable)
 
 
-class ChannelPlaylistsFetcher(Worker):
+class ChannelPlaylistsFetcher(Asker):
     """What one channel's playlists tab lists.
 
     One call for the whole tab, and only names: the listing carries no video
@@ -1410,29 +1394,23 @@ class ChannelPlaylistsFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, channel_key: str, ext_id: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._key = channel_key
         self._ext_id = ext_id
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        _spend(self._db, self._cfg, BROWSE)
         try:
-            found = playlist_source.fetch_channel_lists(
-                self._cfg, self._ext_id, throttle=self._throttle, cancel=self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(BROWSE):
+                found = playlist_source.fetch_channel_lists(
+                    self._cfg, self._ext_id, throttle=self._throttle, cancel=self._cancel)
         except playlist_source.PlaylistError as exc:
-            _spend(self._db, self._cfg, BROWSE, count=0, refused=1)
             self.failed.emit(self._key, str(exc))
             return
         self._db.replace_channel_playlists(self._key, found)
         self.fetched.emit(self._key, len(found))
 
 
-class OwnerFetcher(Worker):
+class OwnerFetcher(Asker):
     """Who made the videos in a listing that nothing here knows the owner of.
 
     The history is what this is for. A row there carries an id, a title, a
@@ -1450,18 +1428,15 @@ class OwnerFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, kind: str, limit: int = 12,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._kind = kind
         self._limit = limit
-        self._throttle = self._throttle_for(cfg, 1)
 
     def work(self) -> None:
         wanted = self._db.videos_without_an_owner(self._kind, self._limit)
         if not wanted:
             return
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         allowance = budget.allowance(OEMBED, len(wanted), background=True)
         if allowance.empty:
             return
@@ -1493,7 +1468,7 @@ class OwnerFetcher(Worker):
             self.fetched.emit(named)
 
 
-class LengthFiller(Worker):
+class LengthFiller(Asker):
     """The lengths RSS could not carry, filled in a channel at a time.
 
     RSS carries no duration, and the only thing that fills one in is the
@@ -1520,18 +1495,15 @@ class LengthFiller(Worker):
 
     def __init__(self, db: Database, cfg: Config, channels: int = 1,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._channels = max(1, channels)
-        self._throttle = self._throttle_for(cfg, 1)
 
     def work(self) -> None:
         wanted = self._db.channels_missing_lengths(
             self._channels, older_than_s=self._cfg.length_recheck_s)
         if not wanted:
             return
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         filled = looked = 0
         for row in wanted:
             if self._cancel.is_set():
@@ -1602,7 +1574,7 @@ class LengthFiller(Worker):
             self.filled.emit(filled, looked)
 
 
-class TwitchLogin(Worker):
+class TwitchLogin(Asker):
     """The device code login, and the follow list that comes with it.
 
     Twitch hands back an address that already contains the code, so the browser
@@ -1614,9 +1586,7 @@ class TwitchLogin(Worker):
     failed = Signal(str)
 
     def __init__(self, db: Database, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
 
     def work(self) -> None:
         client_id = self._cfg.twitch_client_id
@@ -1689,7 +1659,7 @@ def write_announcement(db: Database, key: str, state: livecheck.LiveState) -> No
         db.set_scheduled_at(key, state.starts_at)
 
 
-class AnnouncementCheck(Worker):
+class AnnouncementCheck(Asker):
     """Where a few announced streams stand, for the ones somebody waits for.
 
     The live check asks about an announcement until its time is known and then
@@ -1706,33 +1676,27 @@ class AnnouncementCheck(Worker):
 
     def __init__(self, db: Database, cfg: Config, streams: list[tuple[str, str]],
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._streams = streams
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
         for key, ext_id in self._streams:
             if self._cancel.is_set():
                 return
-            _spend(self._db, self._cfg, PLAYER)
             try:
-                state = livecheck.check(self._cfg, ext_id, self._throttle, self._cancel)
-            except ProcessCancelled:
-                return
+                with self._asked(PLAYER, livecheck.CalledOff):
+                    state = livecheck.check(self._cfg, ext_id, self._throttle, self._cancel)
             except livecheck.CalledOff:
                 self.calledOff.emit(key)
                 continue
             except livecheck.LiveCheckError:
-                _spend(self._db, self._cfg, PLAYER, count=0, refused=1)
                 self.answered.emit(key, False)
                 continue
             write_announcement(self._db, key, state)
             self.answered.emit(key, True)
 
 
-class StreamCheck(Worker):
+class StreamCheck(Asker):
     """Whether one stream is still on air, asked the moment it is pressed.
 
     A card says live because something said so when it was last asked, and a
@@ -1751,24 +1715,18 @@ class StreamCheck(Worker):
 
     def __init__(self, db: Database, cfg: Config, key: str, ext_id: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._key = key
         self._ext_id = ext_id
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
         # Spent rather than weighed. A press is one deliberate act that cannot
         # burst, and the background share of the ceiling exists so that there
         # is always room for one.
-        _spend(self._db, self._cfg, PLAYER)
         try:
-            state = livecheck.check(self._cfg, self._ext_id, self._throttle, self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(PLAYER):
+                state = livecheck.check(self._cfg, self._ext_id, self._throttle, self._cancel)
         except livecheck.LiveCheckError as exc:
-            _spend(self._db, self._cfg, PLAYER, count=0, refused=1)
             self.failed.emit(self._key, str(exc))
             return
         if self._cancel.is_set():
@@ -1786,7 +1744,7 @@ class StreamCheck(Worker):
         self.answered.emit(self._key, state.still_live, state.upcoming)
 
 
-class MembersCheck(Worker):
+class MembersCheck(Asker):
     """Whether a video marked for members is still for members, asked the
     moment it is pressed.
 
@@ -1810,23 +1768,17 @@ class MembersCheck(Worker):
 
     def __init__(self, db: Database, cfg: Config, key: str, ext_id: str,
                  channel_key: str, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._key = key
         self._ext_id = ext_id
         self._channel_key = channel_key
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
         # Spent rather than weighed, like the stream check: one deliberate press.
-        _spend(self._db, self._cfg, PLAYER)
         try:
-            state = livecheck.check(self._cfg, self._ext_id, self._throttle, self._cancel)
-        except ProcessCancelled:
-            return
+            with self._asked(PLAYER):
+                state = livecheck.check(self._cfg, self._ext_id, self._throttle, self._cancel)
         except livecheck.LiveCheckError as exc:
-            _spend(self._db, self._cfg, PLAYER, count=0, refused=1)
             self.failed.emit(self._key, str(exc))
             return
         if self._cancel.is_set():
@@ -1848,60 +1800,74 @@ class MembersCheck(Worker):
         self.answered.emit(self._key, verdict)
 
 
-class LiveWatcher(Worker):
+class LiveWatcher(Asker):
     """Who is live right now. Runs on its own timer, far more often than the
     feed, because a live bar that is fifteen minutes stale is wrong."""
 
     updated = Signal(int)
-    needsLogin = Signal()
+    # Whether Twitch knows who is asking.
+    twitchLogin = Signal(bool)
     failed = Signal(str)
 
     def __init__(self, db: Database, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
-        self._throttle = self._throttle_for(cfg, 2)
+        super().__init__(db, cfg, parent, slots=2)
 
     def work(self) -> None:
+        """One half after the other, and neither at the cost of the other.
+
+        A mistake in the YouTube half once stopped the whole check, and the
+        Twitch results never reached the bar. The other way round, somebody
+        without a Twitch login had no YouTube stream ever settled, counted or
+        found to have ended.
+        """
+        found = 0
+        for name, check in (("Twitch", self._check_twitch),
+                            ("the YouTube streams", self._check_youtube)):
+            if self._cancel.is_set():
+                return
+            try:
+                found += check()
+            except (FetchCancelled, ProcessCancelled):
+                return
+            except twitch.NeedsLogin:
+                self.twitchLogin.emit(False)
+            except twitch.TwitchError as exc:
+                self.failed.emit(f"{name}, {exc}")
+            except Exception as exc:
+                self.failed.emit(f"{name}, {type(exc).__name__}: {exc}")
+        self.updated.emit(found)
+
+    def _check_twitch(self) -> int:
         client_id = self._cfg.twitch_client_id
         stored = tokens.load()
         if not client_id or stored is None:
-            self.needsLogin.emit()
-            return
-        try:
-            client = twitch.Client(client_id, stored, on_tokens=tokens.save)
-            # Two calls, the identity and the follow list. Twitch publishes a
-            # generous points per minute limit and answers with a real 429, so
-            # this is counted for the report rather than to hold anything back.
-            _spend(self._db, self._cfg, TWITCH, 2)
-            streams = client.followed_streams(client.account_id())
+            raise twitch.NeedsLogin("not connected")
+        client = twitch.Client(client_id, stored, on_tokens=tokens.save)
+        # Two calls, the identity and the follow list. Twitch publishes a
+        # generous points per minute limit and answers with a real 429, so
+        # this is counted for the report rather than to hold anything back.
+        budget = self._budget()
+        budget.spend(TWITCH, 2)
+        streams = client.followed_streams(client.account_id())
 
-            # Channels added by hand are not necessarily followed, so they are
-            # asked about separately and merged.
-            tracked = {row["ext_id"].lower()
-                       for row in self._db.channels(platform="twitch")}
-            missing = sorted(tracked - {stream.login for stream in streams})
-            if missing and not self._cancel.is_set():
-                _spend(self._db, self._cfg, TWITCH)
-                streams.extend(client.streams_for(missing))
-        except twitch.NeedsLogin:
-            self.needsLogin.emit()
-            return
-        except twitch.TwitchError as exc:
-            self.failed.emit(str(exc))
-            return
-        except Exception as exc:
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
-            return
+        # Channels added by hand are not necessarily followed, so they are
+        # asked about separately and merged.
+        tracked = {row["ext_id"].lower()
+                   for row in self._db.channels(platform="twitch")}
+        missing = sorted(tracked - {stream.login for stream in streams})
+        if missing and not self._cancel.is_set():
+            budget.spend(TWITCH)
+            streams.extend(client.streams_for(missing))
+        self.twitchLogin.emit(True)
 
         # A stream says nothing about what its broadcaster looks like, so the
         # icons are fetched once per channel and stored alongside it. A
         # picture that cannot be fetched is not a reason to lose the streams
         # that were, so this failing is said and then set aside.
         try:
-            self._fetch_missing_avatars(client)
+            self._fetch_missing_avatars(client, budget)
         except Exception as exc:
-            self.failed.emit(f"channel pictures, {type(exc).__name__}: {exc}")
+            self.failed.emit(f"the Twitch pictures, {type(exc).__name__}: {exc}")
 
         known = {row["key"] for row in self._db.channels(platform="twitch")}
         rows = [{
@@ -1910,16 +1876,7 @@ class LiveWatcher(Worker):
             "game": stream.game, "viewers": stream.viewers,
             "started_at": stream.started_at, "thumbnail_url": stream.thumbnail_url,
         } for stream in streams if stream.key in known]
-        self._db.replace_live("twitch", rows)
-        try:
-            youtube = self._check_youtube()
-        except Exception as exc:
-            # One half failing must not cost the other. Before this, a mistake
-            # in here stopped the whole check and the update was never
-            # reported, so the Twitch results never reached the bar either.
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
-            youtube = 0
-        self.updated.emit(len(rows) + youtube)
+        return self._db.replace_live("twitch", rows)
 
     def _settle_streams(self, budget: Budget) -> None:
         """Ask what a freshly published stream actually is.
@@ -1935,13 +1892,11 @@ class LiveWatcher(Worker):
         for row in rows:
             if self._cancel.is_set():
                 return
-            budget.spend(PLAYER)
             try:
-                state = livecheck.check(self._cfg, row["ext_id"], self._throttle, self._cancel)
-            except ProcessCancelled:
-                return
+                with self._asked(PLAYER):
+                    state = livecheck.check(self._cfg, row["ext_id"], self._throttle,
+                                            self._cancel)
             except livecheck.LiveCheckError:
-                budget.spend(PLAYER, count=0, refused=1)
                 # Left pending. A refusal is not an answer, and asking again
                 # in a minute and a half costs one request.
                 continue
@@ -1976,13 +1931,11 @@ class LiveWatcher(Worker):
         for row in rows:
             if self._cancel.is_set():
                 return
-            budget.spend(PLAYER)
             try:
-                state = livecheck.check(self._cfg, row["ext_id"], self._throttle, self._cancel)
-            except ProcessCancelled:
-                return
+                with self._asked(PLAYER):
+                    state = livecheck.check(self._cfg, row["ext_id"], self._throttle,
+                                            self._cancel)
             except livecheck.LiveCheckError:
-                budget.spend(PLAYER, count=0, refused=1)
                 continue
             write_announcement(self._db, row["key"], state)
 
@@ -1995,18 +1948,16 @@ class LiveWatcher(Worker):
         # after the feeds, so it is held to a ceiling like they are. Trimmed
         # rather than skipped: the ones left out keep their old count for one
         # more cycle instead of the whole bar going stale.
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         rows = rows[:budget.allowance(PLAYER, len(rows), background=True).granted]
         for row in rows:
             if self._cancel.is_set():
                 break
-            budget.spend(PLAYER)
             try:
-                state = livecheck.check(self._cfg, row["ext_id"], self._throttle, self._cancel)
-            except ProcessCancelled:
-                break
+                with self._asked(PLAYER):
+                    state = livecheck.check(self._cfg, row["ext_id"], self._throttle,
+                                            self._cancel)
             except livecheck.LiveCheckError:
-                budget.spend(PLAYER, count=0, refused=1)
                 continue
             if state.members_only and not state.playable:
                 # It cannot be watched and its count cannot be read, so it
@@ -2025,10 +1976,11 @@ class LiveWatcher(Worker):
         self._check_upcoming(budget)
         return found
 
-    def _fetch_missing_avatars(self, client: twitch.Client) -> None:
+    def _fetch_missing_avatars(self, client: twitch.Client, budget: Budget) -> None:
         missing = self._db.channels_missing_avatar("twitch")
         if not missing or self._cancel.is_set():
             return
+        budget.spend(TWITCH)
         for login, display, picture in client.users(missing):
             # A name and a picture, written without following the channel
             # again, which would put one kept for a group into All.
@@ -2036,7 +1988,7 @@ class LiveWatcher(Worker):
                                       picture or None)
 
 
-class DetailFetcher(Worker):
+class DetailFetcher(Asker):
     """Everything the detail panel needs that is not already stored.
 
     The dislike count and the comments come from different places and take very
@@ -2051,16 +2003,13 @@ class DetailFetcher(Worker):
     def __init__(self, db: Database, cfg: Config, video_key: str, ext_id: str,
                  url: str, threads: int = 5, parent: QObject | None = None,
                  announced: bool = False) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent, slots=2)
         self._key = video_key
         self._ext_id = ext_id
         self._url = url
         self._threads = threads
         # A stream that has not begun yet.
         self._announced = announced
-        self._throttle = self._throttle_for(cfg, 2)
 
     def work(self) -> None:
         fetcher = Fetcher(self._throttle, cancel=self._cancel)
@@ -2073,11 +2022,12 @@ class DetailFetcher(Worker):
             fetcher.close()
 
     def _fetch_votes(self, fetcher: Fetcher) -> None:
-        _spend(self._db, self._cfg, DISLIKES)
         try:
-            found = dislike_source.fetch(fetcher, self._ext_id)
+            with self._asked(DISLIKES):
+                found = dislike_source.fetch(fetcher, self._ext_id)
+        except FetchCancelled:
+            raise
         except Exception as exc:
-            _spend(self._db, self._cfg, DISLIKES, count=0, refused=1)
             self.failed.emit("dislikes", f"{type(exc).__name__}: {exc}")
             return
         if found.dislikes is not None:
@@ -2085,15 +2035,12 @@ class DetailFetcher(Worker):
             self.votes.emit(self._key, found.dislikes)
 
     def _fetch_comments(self) -> None:
-        _spend(self._db, self._cfg, PLAYER)
         try:
-            threads, details = comment_source.fetch(self._cfg, self._url, self._threads,
-                                                    self._throttle, self._cancel,
-                                                    announced=self._announced)
-        except ProcessCancelled:
-            return
+            with self._asked(PLAYER):
+                threads, details = comment_source.fetch(self._cfg, self._url, self._threads,
+                                                        self._throttle, self._cancel,
+                                                        announced=self._announced)
         except comment_source.CommentsError as exc:
-            _spend(self._db, self._cfg, PLAYER, count=0, refused=1)
             self.failed.emit("comments", str(exc))
             return
         # The metadata file the same call writes carries the like count and
@@ -2124,7 +2071,7 @@ class DetailFetcher(Worker):
         }
 
 
-class Suggester(Worker):
+class Suggester(Asker):
     """What YouTube or its music suggests for the words in a search box.
 
     One per pause in the typing, and the window only ever listens to the
@@ -2138,16 +2085,13 @@ class Suggester(Worker):
 
     def __init__(self, db: Database, cfg: Config, where: str, words: str,
                  signed_in: bool, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._where = where
         self._words = words
         self._signed_in = signed_in
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         if budget.allowance(SUGGEST).empty:
             return
         budget.spend(SUGGEST)
@@ -2169,7 +2113,7 @@ class Suggester(Worker):
         self.answered.emit(self._where, self._words, found)
 
 
-class CompanionFetcher(Worker):
+class CompanionFetcher(Asker):
     """What YouTube puts beside the video mpv is playing, for the companion
     page: the mix, the chips and All in one call, or one chip pressed.
 
@@ -2186,20 +2130,17 @@ class CompanionFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, video_id: str, chip: str = "",
                  token: str = "", parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._video_id = video_id
         self._chip = chip
         self._token = token
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
         from dataclasses import asdict
 
         from .sources import watchnext
 
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         if budget.allowance(COMPANION).empty:
             self.refused.emit(self._video_id)
             return
@@ -2227,7 +2168,7 @@ class CompanionFetcher(Worker):
             fetcher.close()
 
 
-class QueueNamer(Worker):
+class QueueNamer(Asker):
     """Titles for the entries of mpv's playlist that nothing here knows,
     which is a video put there from the browser. oembed, one small answer
     each, a few at a time."""
@@ -2236,14 +2177,11 @@ class QueueNamer(Worker):
 
     def __init__(self, db: Database, cfg: Config, video_ids: list[str],
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._video_ids = list(video_ids)
-        self._throttle = self._throttle_for(cfg)
 
     def work(self) -> None:
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         allowance = budget.allowance(OEMBED, len(self._video_ids))
         if allowance.empty:
             return
@@ -2288,12 +2226,7 @@ class MusicSearch(Worker):
         except ytmusic.MusicError as exc:
             self.failed.emit(str(exc))
             return
-        self.results.emit([{
-            "key": track.key, "videoId": track.video_id, "title": track.title,
-            "artist": track.artist, "album": track.album, "duration": track.duration,
-            "thumbnail": qml_source(track.thumbnail_url),
-            "artistId": track.artist_id,
-        } for track in tracks])
+        self.results.emit([_song(track) for track in tracks])
 
 
 # How many shelves of the music page are read. The limit counts shelves rather
@@ -2306,16 +2239,12 @@ class MusicSearch(Worker):
 HOME_SHELVES = 30
 
 
-class MusicHome(Worker):
+class MusicHome(Asker):
     """The shelves YouTube Music opens on, which is what fills the music view
     before anything has been searched for."""
 
     shelves = Signal("QVariantList")
     failed = Signal(str)
-
-    def __init__(self, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._cfg = cfg
 
     def work(self) -> None:
         from .sources import ytmusic
@@ -2389,7 +2318,10 @@ class MusicHome(Worker):
             # With the cancel, so closing the window stops it. Without, the
             # shutdown waited out its turn on this yt-dlp and then destroyed
             # the thread still running, which Qt answers by aborting.
-            result = run_process(command, cancel=self._cancel, timeout=120)
+            with self._asked(BROWSE):
+                result = run_process(command, cancel=self._cancel, timeout=120)
+        except ProcessCancelled:
+            raise
         except Exception:
             return {"title": "From your YouTube", "items": []}
 
@@ -2414,7 +2346,7 @@ class MusicHome(Worker):
         return {"title": "From your YouTube", "items": items}
 
 
-class MusicHistoryReader(Worker):
+class MusicHistoryReader(Asker):
     """What the music service remembers having listened to.
 
     A snapshot, like the other lists that come from outside, so it replaces
@@ -2426,9 +2358,7 @@ class MusicHistoryReader(Worker):
     failed = Signal(str)
 
     def __init__(self, db: Database, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
 
     def work(self) -> None:
         # Imported here like every other use of it in this file, so a machine
@@ -2446,7 +2376,7 @@ class MusicHistoryReader(Worker):
         self.ready.emit(len(rows))
 
 
-class FavouriteMakers(Worker):
+class FavouriteMakers(Asker):
     """Who made each music favourite that does not say.
 
     The name under a favourite leads to whoever made it only when that is
@@ -2465,9 +2395,7 @@ class FavouriteMakers(Worker):
     ASK_CAP = 40
 
     def __init__(self, db: Database, cfg: Config, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
 
     def work(self) -> None:
         named = self._db.fill_favourite_makers()
@@ -2518,7 +2446,7 @@ class LinkFacts(Worker):
         self.ready.emit(self._video_id, facts)
 
 
-class LinkTarget(Worker):
+class LinkTarget(Asker):
     """Which channel a channel link names, or what a playlist link is called.
 
     A handle has to be looked up to become a channel, and a playlist opened
@@ -2530,9 +2458,8 @@ class LinkTarget(Worker):
     playlist = Signal(str, str)          # playlist id, title
     failed = Signal(str)
 
-    def __init__(self, cfg: Config, link, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._cfg = cfg
+    def __init__(self, db: Database, cfg: Config, link, parent: QObject | None = None) -> None:
+        super().__init__(db, cfg, parent)
         self._link = link
 
     def work(self) -> None:
@@ -2542,7 +2469,8 @@ class LinkTarget(Worker):
 
         if self._link.kind == "channel":
             try:
-                found = channel_resolve.resolve(self._link.channel, cancel=self._cancel)
+                with self._asked(BROWSE):
+                    found = channel_resolve.resolve(self._link.channel, cancel=self._cancel)
             except channel_resolve.ResolveError as exc:
                 self.failed.emit(str(exc))
                 return
@@ -2552,8 +2480,9 @@ class LinkTarget(Worker):
                    *cookie_args(self._cfg), "--print", "playlist:%(title)s",
                    f"https://www.youtube.com/playlist?list={self._link.playlist_id}"]
         try:
-            result = ytdlp.run(command, RuntimeError, "reading the playlist's name",
-                               None, self._cancel, 60.0)
+            with self._asked(BROWSE):
+                result = ytdlp.run(command, RuntimeError, "reading the playlist's name",
+                                   None, self._cancel, 60.0)
         except RuntimeError as exc:
             self.failed.emit(str(exc))
             return
@@ -2656,11 +2585,7 @@ class TrackList(Worker):
         except ytmusic.MusicError as exc:
             self.failed.emit(str(exc))
             return
-        self.tracks.emit([{
-            "key": t.key, "videoId": t.video_id, "title": t.title, "artist": t.artist,
-            "album": t.album, "duration": t.duration, "thumbnail": qml_source(t.thumbnail_url),
-            "artistId": t.artist_id,
-        } for t in found], self._label)
+        self.tracks.emit([_song(track) for track in found], self._label)
 
     def _playlist(self) -> None:
         from .sources import ytmusic
@@ -2676,11 +2601,7 @@ class TrackList(Worker):
             # Otherwise a playlist of mostly removed videos looks like a
             # failure rather than what it is.
             label = f"{label}, {len(found)} of {offered} still playable"
-        self.tracks.emit([{
-            "key": t.key, "videoId": t.video_id, "title": t.title, "artist": t.artist,
-            "album": t.album, "duration": t.duration, "thumbnail": qml_source(t.thumbnail_url),
-            "artistId": t.artist_id,
-        } for t in found], label)
+        self.tracks.emit([_song(track) for track in found], label)
 
     def _liked(self) -> None:
         """Liked music, which is a playlist like any other."""
@@ -2688,7 +2609,7 @@ class TrackList(Worker):
         self._playlist()
 
 
-class SourceDetails(Worker):
+class SourceDetails(Asker):
     """A picture and a name for a saved address, so the row is worth looking
     at rather than being a bare string."""
 
@@ -2696,9 +2617,7 @@ class SourceDetails(Worker):
 
     def __init__(self, db: Database, cfg: Config, url: str,
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent)
         self._url = url
 
     def work(self) -> None:
@@ -2708,8 +2627,9 @@ class SourceDetails(Worker):
             ["yt-dlp", "--no-warnings", "--simulate", *cookie_args(self._cfg),
              "--print", "%(title)s\t%(thumbnail)s", "--", self._url])
         try:
-            result = run_process(command, cancel=self._cancel, timeout=120)
-        except Exception:
+            with self._asked(PLAYER):
+                result = run_process(command, cancel=self._cancel, timeout=120)
+        except (OSError, ProcessTimeout):
             return
         line = next((row for row in result.stdout.splitlines() if row.strip()), "")
         parts = line.split("\t")
@@ -2719,7 +2639,7 @@ class SourceDetails(Worker):
         self.done.emit()
 
 
-class ChannelAvatarsFetcher(Worker):
+class ChannelAvatarsFetcher(Asker):
     """Fills in a picture for the channels behind a list of suggestions.
 
     A suggestion names its channel, but yt-dlp's flat listing of them never
@@ -2737,14 +2657,11 @@ class ChannelAvatarsFetcher(Worker):
 
     def __init__(self, db: Database, cfg: Config, channel_keys: list[str],
                  parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._db = db
-        self._cfg = cfg
+        super().__init__(db, cfg, parent, slots=cfg.max_concurrency)
         self._keys = channel_keys
-        self._throttle = self._throttle_for(cfg, cfg.max_concurrency)
 
     def work(self) -> None:
-        budget = Budget(self._db, self._cfg.budget_limits, self._cfg.budget_window_s)
+        budget = self._budget()
         allowance = budget.allowance(BROWSE, len(self._keys), background=True)
         keys = self._keys[:allowance.granted]
         found = spent = refused = 0
@@ -2928,7 +2845,7 @@ class ArtistMusic(Worker):
             artist_id, found.get("channel_id", "")), found["name"] or name)
         if self._identify_only:
             return
-        songs = [self._song(track) for track in found["songs"]]
+        songs = [_song(track) for track in found["songs"]]
         self.ready.emit(self._key, {
             "artistId": artist_id,
             "artistName": found["name"] or name,
@@ -2940,22 +2857,6 @@ class ArtistMusic(Worker):
             "songs": songs,
             "groups": self._grouped(ytmusic, profile, found, songs),
         })
-
-    @staticmethod
-    def _song(track, picture: str = "") -> dict:
-        """One song as the window wants it.
-
-        The picture falls back to the record's own, because a track read off an
-        album often carries none of its own and a square of nothing beside a
-        title reads as a song that failed to load.
-        """
-        return {
-            "key": track.key, "videoId": track.video_id, "title": track.title,
-            "artist": track.artist, "album": track.album,
-            "duration": track.duration,
-            "thumbnail": qml_source(track.thumbnail_url or picture),
-            "artistId": track.artist_id,
-        }
 
     def _grouped(self, ytmusic, profile, found: dict, songs: list[dict]) -> list[dict]:
         """The songs arranged as the records they came out on.
@@ -2984,7 +2885,7 @@ class ArtistMusic(Worker):
                 # One record that will not answer is not the whole tab. The
                 # rest of them, and the songs, are still worth showing.
                 continue
-            on_it = [self._song(track, release["thumbnail"]) for track in tracks]
+            on_it = [_song(track, release["thumbnail"]) for track in tracks]
             if not on_it:
                 continue
             placed.update(song["key"] for song in on_it)

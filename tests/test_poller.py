@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PySide6.QtCore import QCoreApplication
 
@@ -43,7 +44,8 @@ class WorkerConstruction(unittest.TestCase):
     def test_each_worker_builds_and_cancels(self):
         workers = [
             poller.FeedPoller(self.db, self.cfg),
-            poller.ChannelAdder(ChannelRef("youtube", "id", "UCabcdefghijklmnopqrstuv"), self.cfg),
+            poller.ChannelAdder(self.db, self.cfg,
+                                ChannelRef("youtube", "id", "UCabcdefghijklmnopqrstuv")),
             poller.SubsImporter(self.db, self.cfg),
             poller.ChannelDetailsFetcher(self.db, self.cfg, "yt:UC1", "UC1"),
             poller.LiveWatcher(self.db, self.cfg),
@@ -102,6 +104,28 @@ class YoutubeLiveCheck(unittest.TestCase):
         # The whole point. Before it had a count, the busy YouTube stream was
         # always sorted behind every Twitch one.
         self.assertEqual([r["platform"] for r in self.db.live_now()][0], "youtube")
+
+
+    def test_it_is_asked_without_twitch_as_well(self):
+        """No login, or Twitch being down, and no YouTube stream was ever
+        counted, settled or found to have ended."""
+        def down(*_a, **_k):
+            raise poller.twitch.TwitchError("503")
+
+        for stored, client, connected, said in (
+                (None, None, [False], []),
+                (object(), down, [], ["Twitch, 503"])):
+            with (self.subTest(said=said),
+                  mock.patch.object(poller.tokens, "load", lambda stored=stored: stored),
+                  mock.patch.object(poller.twitch, "Client", client)):
+                told, trouble, found = [], [], []
+                self.watcher.twitchLogin.connect(told.append)
+                self.watcher.failed.connect(trouble.append)
+                self.watcher.updated.connect(found.append)
+                self.watcher.run()
+                self.assertEqual((told, trouble, found), (connected, said, [1]))
+                self.assertEqual(self.db.video("yt:aaaaaaaaaaa")["live_viewers"], 3707)
+            self.watcher = poller.LiveWatcher(self.db, self.cfg)
 
 
 class FeedJobs(unittest.TestCase):

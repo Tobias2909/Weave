@@ -117,8 +117,13 @@ class TheSeekItself(unittest.TestCase):
 
         def take():
             conn, _ = server.accept()
-            with conn:
-                heard.append(conn.recv(4096))
+            with conn, conn.makefile("rwb") as said:
+                heard.append(said.readline())
+                # Then it waits until mpv has taken it, which mpv shows by
+                # answering whatever is asked next.
+                asked = json.loads(said.readline())
+                said.write(json.dumps({"request_id": asked["request_id"], "error": "success",
+                                       "data": 1}).encode() + b"\n")
 
         listener = threading.Thread(target=take)
         listener.start()

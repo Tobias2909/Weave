@@ -801,6 +801,7 @@ class Bridge(QObject):
         self._player.watched.connect(self._on_watched)
         self._player.left.connect(self._on_left)
         self._player.nowPlaying.connect(self._on_now_playing)
+        self._player.moving.connect(self._on_mpv_moving)
         self._player.stopped.connect(self._on_player_stopped)
         self._player.failed.connect(self._on_player_failed)
         self._player.playlistChanged.connect(self._on_mpv_playlist)
@@ -3761,7 +3762,7 @@ class Bridge(QObject):
     def _look_up_link(self, link) -> bool:
         if self._asking("_link_target", link):
             return True
-        worker = LinkTarget(self._cfg, link, self)
+        worker = LinkTarget(self._db, self._cfg, link, self)
         worker.channel.connect(self._while("_link_target", worker, self._on_link_channel))
         worker.playlist.connect(self._while("_link_target", worker, self._on_link_playlist))
         worker.failed.connect(self._while("_link_target", worker, self._on_link_target_failed))
@@ -6265,7 +6266,7 @@ class Bridge(QObject):
             return
         if self._at_it(self._home):
             return
-        self._home = MusicHome(self._cfg, self)
+        self._home = MusicHome(self._db, self._cfg, self)
         self._home.shelves.connect(self._on_shelves)
         self._home.failed.connect(
             lambda message: self._music_trouble(f"could not load the shelves, {message}"))
@@ -8049,20 +8050,21 @@ class Bridge(QObject):
         self._mpv_key = key
         self.openDetail(key)
         self._companion_heard(key, title)
-        pending = self._seek_on_start
-        if pending and pending[0] == key:
-            self._seek_on_start = None
-            # Asked for twice, once as the file opens and once when it has
-            # surely loaded, since a seek sent before mpv can take it is lost.
-            # The same absolute time twice changes nothing.
-            if time.monotonic() - pending[2] < SEEK_ON_START_LIMIT_S:
-                for delay in (800, 2500):
-                    QTimer.singleShot(delay, lambda at=pending[1]: self._player.seek(at))
         following = self._queue_on_start
         if following and following[0] == key:
             self._queue_on_start = None
             if time.monotonic() - following[2] < SEEK_ON_START_LIMIT_S:
                 self._player.queue_after(following[1], following[3], following[4])
+
+    def _on_mpv_moving(self, key: str) -> None:
+        """What mpv opened is loaded and about to play. The first moment it
+        takes a time to go to: one sent as soon as it named the video, which
+        can be seconds earlier, was lost."""
+        pending = self._seek_on_start
+        if pending and pending[0] == key:
+            self._seek_on_start = None
+            if time.monotonic() - pending[2] < SEEK_ON_START_LIMIT_S:
+                self._player.seek(pending[1])
 
     @Slot(int)
     def seekVideo(self, seconds: int) -> None:
@@ -8122,12 +8124,10 @@ class Bridge(QObject):
             return
         self._live = LiveWatcher(self._db, self._cfg, self)
         self._live.updated.connect(self._on_live)
-        self._live.needsLogin.connect(self._on_twitch_needs_login)
+        self._live.twitchLogin.connect(self._on_twitch_login)
         self._live.failed.connect(self._on_live_failed)
-        # A check ends three ways and can also be cancelled on the way out,
-        # and only one of those three carries results. Lowering the flag on
-        # finished covers every one of them, so the bar cannot be left saying
-        # it is working when nothing is.
+        # Lowering the flag on finished covers every way a check can end, so
+        # the bar cannot be left saying it is working when nothing is.
         self._live.finished.connect(self._on_live_done,
                                     Qt.ConnectionType.QueuedConnection)
         if self._launch(self._live):
@@ -8353,7 +8353,7 @@ class Bridge(QObject):
         ref, group_id = self._add_queue.pop(0)
         self._adding = group_id
         self._set_status(f"resolving {ref.value}")
-        self._adder = ChannelAdder(ref, self._cfg, self)
+        self._adder = ChannelAdder(self._db, self._cfg, ref, self)
         self._adder.added.connect(self._on_channel_added)
         self._adder.failed.connect(self._on_channel_failed)
         if not self._launch(self._adder):
@@ -8674,18 +8674,16 @@ class Bridge(QObject):
         self.twitchChanged.emit()
         self._set_status(self._twitch_status)
 
-    def _on_twitch_needs_login(self) -> None:
-        if not self._twitch_needs_login:
-            self._twitch_needs_login = True
-            self._twitch_status = "not connected to Twitch"
+    def _on_twitch_login(self, connected: bool) -> None:
+        if self._twitch_needs_login == connected:
+            self._twitch_needs_login = not connected
+            self._twitch_status = "" if connected else "not connected to Twitch"
             self.twitchChanged.emit()
 
     def _on_live(self, count: int) -> None:
-        self._twitch_needs_login = False
         self._live_checking = False
         self._live_ready = True
         self.liveChanged.emit()
-        self.twitchChanged.emit()
         # It asks about announced streams as well, so it can be the one that
         # finds a stream somebody waits for.
         if getattr(self, "_reminders", None) is not None:
@@ -8698,7 +8696,7 @@ class Bridge(QObject):
         # whatever is live hidden for the rest of the evening.
         self._live_is_ready()
         self._set_live_checking(False)
-        self._set_status(f"could not check Twitch, {message}")
+        self._set_status(f"could not check {message}")
 
     @Slot()
     def _on_live_done(self) -> None:

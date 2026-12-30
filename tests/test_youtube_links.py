@@ -211,6 +211,13 @@ class WhereAPressGoes(unittest.TestCase):
         self.assertEqual(made._player.handed, [f"https://www.youtube.com/watch?v={VIDEO}"])
         self.assertEqual(made._seek_on_start[:2], (f"yt:{VIDEO}", 90))
         self.assertEqual(made._preview, {}, "the card stayed up after it was acted on")
+        # Not for whatever else mpv opens first, and once for the one it was.
+        made._player.sought.clear()
+        Bridge._on_mpv_moving(made, "yt:somethingel")
+        self.assertEqual(made._player.sought, [])
+        Bridge._on_mpv_moving(made, f"yt:{VIDEO}")
+        Bridge._on_mpv_moving(made, f"yt:{VIDEO}")
+        self.assertEqual(made._player.sought, [90])
 
 
 class WhatTheMusicServiceSays(unittest.TestCase):

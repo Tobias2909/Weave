@@ -130,10 +130,12 @@ class WorkerRuns(unittest.TestCase):
 
         self.patch(poller, "run_process", run)
         self.patch(cookies, "args", lambda _cfg: [])
-        worker = poller.MusicHome(self.cfg)
+        worker = poller.MusicHome(self.db, self.cfg)
         worker._from_youtube()
         self.assertEqual(len(asked), 1)
         self.assertIs(asked[0], worker._cancel)
+        # And counted like every other question that costs a request.
+        self.assertEqual(self.db.requests_in_window("browse", 900)[0], 1)
 
     def test_companion_fetcher(self):
         from weave.sources import watchnext
@@ -207,7 +209,7 @@ class WorkerRuns(unittest.TestCase):
     def test_channel_adder(self):
         self.patch(resolve_source, "resolve",
                    lambda *a, **k: ResolvedChannel("youtube", "UC1", "One"))
-        self.run_worker(poller.ChannelAdder(ChannelRef("youtube", "UC1", "UC1"), self.cfg))
+        self.run_worker(poller.ChannelAdder(self.db, self.cfg, ChannelRef("youtube", "UC1", "UC1")))
 
     def test_subs_importer(self):
         self.patch(poller.subs, "fetch", lambda *a, **k: [])
@@ -684,6 +686,26 @@ class WorkerRuns(unittest.TestCase):
             self.assertEqual(self.run_worker(worker), [])
         self.assertEqual((asked, told), ([True, False], [None, 0]))
 
+    def test_link_target(self):
+        """What a pressed link names, one counted question either way."""
+        from weave import cookies
+        from weave.sources import resolve, ytdlp
+
+        self.patch(cookies, "args", lambda _cfg: [])
+        self.patch(resolve, "resolve", lambda *a, **k: resolve.ResolvedChannel(
+            "youtube", "UC1", "One"))
+        self.patch(ytdlp, "run", lambda *a, **k: type("R", (), {"stdout": "Songs\n"})())
+        link = type("Link", (), {"kind": "channel", "channel": None, "playlist_id": "PL1"})
+        said = []
+        for kind in ("channel", "playlist"):
+            link.kind = kind
+            worker = poller.LinkTarget(self.db, self.cfg, link)
+            worker.channel.connect(lambda *args: said.append(args))
+            worker.playlist.connect(lambda *args: said.append(args))
+            self.assertEqual(self.run_worker(worker), [])
+        self.assertEqual(said, [("yt:UC1", "One"), ("PL1", "Songs")])
+        self.assertEqual(self.db.requests_in_window("browse", 900)[0], 2)
+
     def test_source_details(self):
         self.patch(poller, "run_process",
                    lambda *a, **k: type("R", (), {"stdout": "Title\thttps://a/b.jpg"})())
@@ -970,14 +992,16 @@ class WorkerRuns(unittest.TestCase):
                     "ChannelMembersFetcher",
                     "DetailFetcher", "ChannelAvatarsFetcher", "OwnerFetcher",
                     "LengthFiller", "StreamCheck", "AnnouncementCheck", "MembersCheck", "Suggester",
-                    "CompanionFetcher", "QueueNamer"}
+                    "CompanionFetcher", "QueueNamer", "ChannelAdder", "MusicHome",
+                    "LinkTarget", "SourceDetails"}
         # The checkup runs the doctor, which counts its own requests.
         run_here.add("Checkup")
         source = Path("weave/poller.py").read_text()
         spenders = {match.group(1)
-                    for match in re.finditer(r"class (\w+)\(Worker\):(.*?)(?=\nclass |\Z)",
+                    for match in re.finditer(r"class (\w+)\((?:Asker|Worker)\):(.*?)(?=\nclass |\Z)",
                                              source, re.S)
-                    if "_spend(" in match.group(2) or "budget.spend(" in match.group(2)}
+                    if "_asked(" in match.group(2) or "budget.spend(" in match.group(2)}
+        spenders.remove("Asker")
         self.assertEqual(spenders - run_here, set())
         self.assertTrue(spenders, "the pattern no longer matches the workers")
 
@@ -1056,7 +1080,7 @@ class WorkerRuns(unittest.TestCase):
         class Watcher:
             def __init__(self, *_a, **_k):
                 self.updated = Wire()
-                self.needsLogin = Wire()
+                self.twitchLogin = Wire()
                 self.failed = Wire()
                 self.finished = Wire()
                 self.started = False
@@ -1109,17 +1133,20 @@ class WorkerRuns(unittest.TestCase):
         self.assertFalse(live_checking(bridge), "a failed check left the bar checking")
         self.assertIn("Twitch is unhappy", bridge._status)
 
-        # And the ends that carry no result at all, a login that is missing
-        # and a check cancelled on the way out. Both reach finished only.
-        for name in ("needsLogin", "finished"):
-            bridge = make()
-            Bridge.refreshLive(bridge)
-            self.assertTrue(live_checking(bridge))
-            worker = bridge._live
-            if name == "needsLogin":
-                worker.needsLogin.emit()
-            worker.finished.emit()
-            self.assertFalse(live_checking(bridge), f"{name} left the bar checking")
+        # And the end that carries no result at all, a check cancelled on the
+        # way out, which reaches finished only.
+        bridge = make()
+        Bridge.refreshLive(bridge)
+        self.assertTrue(live_checking(bridge))
+        bridge._live.finished.emit()
+        self.assertFalse(live_checking(bridge), "a check cancelled left the bar checking")
+
+        # Whether Twitch knows who is asking is its own matter, and what the
+        # line under it says goes with it.
+        for connected, status in ((False, "not connected to Twitch"), (True, "")):
+            Bridge._on_twitch_login(bridge, connected)
+            self.assertEqual((bridge._twitch_needs_login, bridge._twitch_status),
+                             (not connected, status))
 
         # Nothing starts once the window is going, so nothing may claim to be
         # checking either.
@@ -1171,7 +1198,8 @@ class WorkerRuns(unittest.TestCase):
         import inspect
 
         for name, cls in inspect.getmembers(poller, inspect.isclass):
-            if cls is poller.Worker or not issubclass(cls, poller.Worker):
+            # The two the others are built on.
+            if cls in (poller.Worker, poller.Asker) or not issubclass(cls, poller.Worker):
                 continue
             with self.subTest(worker=name):
                 self.assertIn("work", vars(cls), f"{name} defines no work")

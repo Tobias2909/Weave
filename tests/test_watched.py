@@ -62,6 +62,17 @@ class Rule(unittest.TestCase):
         self.watcher._handle({"event": "end-file", "reason": "eof"})
         self.assertEqual(len(self.marked), 1)
 
+    def test_opened_afresh_it_can_be_marked_again(self):
+        """Put back as not watched and played once more, it stayed unwatched
+        for as long as Weave was open."""
+        for _again in range(2):
+            self.load(YT)
+            self.start()
+            self.feed("time-pos", 95.0)
+            self.watcher._handle({"event": "end-file", "reason": "quit"})
+            self.feed("path", None)
+        self.assertEqual([k for k, _ in self.marked], ["yt:aaaaaaaaaaa"] * 2)
+
     def test_end_of_file_counts_even_below_the_threshold(self):
         # A video played to the end still counts, whatever fraction
         # mpv managed to report before it stopped.
@@ -171,6 +182,18 @@ class Rule(unittest.TestCase):
         self.watcher._handle({"event": "end-file", "reason": "eof"})
         self.assertEqual([k for k, _ in self.marked], ["yt:aaaaaaaaaaa"])
 
+    def test_and_for_an_mpv_that_stays_open_at_the_end(self):
+        """It holds the last picture of the last entry and never ends the
+        file, so a stream watched to its end was marked by nothing."""
+        self.watcher.set_live_hint(True)
+        self.load(YT)
+        self.feed("eof-reached", False)
+        self.feed("time-pos", 99.0)
+        self.assertEqual(self.marked, [])
+        self.feed("eof-reached", True)
+        self.watcher._handle({"event": "end-file", "reason": "quit"})
+        self.assertEqual([k for k, _ in self.marked], ["yt:aaaaaaaaaaa"])
+
     def test_but_closing_the_window_partway_is_not(self):
         self.watcher.set_live_hint(True)
         self.load(YT)
@@ -210,6 +233,36 @@ class Rule(unittest.TestCase):
         self.load(YT)
         self.feed("time-pos", 99.0)
         self.assertEqual(self.marked, [])
+
+    def test_a_stream_on_its_way_says_nothing_about_the_video_still_playing(self):
+        """The press on a stream comes seconds before mpv opens it, and the
+        video it replaces was taken for the stream: no place kept, no mark."""
+        left = self.left()
+        self.load(YT)
+        self.start()
+        self.feed("time-pos", 60.0)
+        self.watcher.set_live_hint(True, "yt:bbbbbbbbbbb")
+        self.watcher._handle({"event": "end-file", "reason": "stop"})
+        self.assertEqual(left, [("yt:aaaaaaaaaaa", 60.0, 100.0)])
+
+    def test_nor_about_another_that_opens_before_it(self):
+        self.watcher.set_live_hint(True, "yt:bbbbbbbbbbb")
+        self.load(YT)
+        self.assertFalse(self.watcher._is_live())
+        self.load(YT_OTHER)
+        self.assertTrue(self.watcher._is_live())
+
+    def test_the_wrapper_names_the_twitch_channel_whoever_pressed_it(self):
+        m3u8 = "https://video-weaver.ham02.hls.ttvnw.net/v1/playlist/blob.m3u8"
+        self.watcher.set_twitch_hint("examplechannel")
+        self.watcher._handle({"event": "client-message", "args": ["twitch-channel", "another"]})
+        self.load(m3u8)
+        self.assertEqual(self.watcher._key, "twitch:another")
+        self.watcher._handle({"event": "client-message", "args": ["something-else", "x"]})
+        # And the next player is told again rather than guessed at.
+        self.watcher._announce_gone()
+        self.load(m3u8)
+        self.assertIsNone(self.watcher._key)
 
     def test_weaves_live_flag_does_not_carry_to_a_later_track(self):
         # mpv moving on by itself must start from a clean slate, otherwise a

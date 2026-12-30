@@ -117,10 +117,13 @@ class ChangingItInARealPlayer(unittest.TestCase):
 
     def test_now_goes_there_and_plays(self):
         self.start(100, 200)
+        # Paused is kept from one entry to the next, and play means play.
+        self.say(["set_property", "pause", True])
         self.assertTrue(self.player.insert_next(SONG.format(900), play=True))
         self.assertEqual(self.order(), [SONG.format(f) for f in (100, 900, 200)])
         time.sleep(0.3)
         self.assertEqual(self.say(["get_property", "playlist-pos"]), 1)
+        self.assertIs(self.say(["get_property", "pause"]), False)
 
     def test_next_after_the_last_one_is_simply_the_end(self):
         self.start(100, 200)
